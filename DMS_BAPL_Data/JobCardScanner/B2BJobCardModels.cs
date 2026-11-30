@@ -243,6 +243,8 @@ namespace DMS_BAPL_Data.JobCardScanner
     {
         public Guid Id { get; set; }
         public string JobCardNumber { get; set; } = "";
+        public int? EstimateId { get; set; }
+        public string? EstimationNo { get; set; }
         public string Status { get; set; } = "";
         public string? Stage { get; set; }
         public bool CanEdit { get; set; }
@@ -280,6 +282,8 @@ namespace DMS_BAPL_Data.JobCardScanner
     {
         /// <summary>Admin / SuperAdmin only: DMS dealer code to create the job card for (dealers use their token's code)</summary>
         public string? DealerCode { get; set; }
+        /// <summary>Optional saved DMS estimate to associate with this B2B job card.</summary>
+        public int? EstimateId { get; set; }
 
         // vehicle (found by chassis; created at the dealer when JobCardScanner does not have it yet)
         public string? ChassisNo { get; set; }

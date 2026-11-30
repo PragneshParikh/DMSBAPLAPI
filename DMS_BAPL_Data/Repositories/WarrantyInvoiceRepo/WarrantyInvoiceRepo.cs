@@ -418,6 +418,40 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
                 .Where(d => d.WarrantyOrderHeaderId == orderId)
                 .ToDictionaryAsync(d => d.WarrantyJcclaimId, d => d.IsApproved);
 
+            var claimIds = orderGridRows.Select(row => row.WarrantyJcclaimId).Distinct().ToArray();
+            var claimLinks = await _context.WarrantyJcclaims
+                .AsNoTracking()
+                .Where(claim => claimIds.Contains(claim.Id))
+                .Select(claim => new { claim.Id, claim.RepairBillHeaderId, claim.Ffirid })
+                .ToListAsync();
+            var repairBillIds = claimLinks
+                .Where(claim => claim.RepairBillHeaderId.HasValue)
+                .Select(claim => claim.RepairBillHeaderId!.Value)
+                .Distinct()
+                .ToArray();
+            var b2bRepairBillIds = await _context.RepairBillHeaders
+                .AsNoTracking()
+                .Where(bill => repairBillIds.Contains(bill.Id)
+                    && (bill.B2BJobCardId.HasValue || !string.IsNullOrWhiteSpace(bill.B2BJobCardNumber)))
+                .Select(bill => bill.Id)
+                .ToListAsync();
+            var ffirIds = claimLinks
+                .Where(claim => claim.Ffirid.HasValue)
+                .Select(claim => claim.Ffirid!.Value)
+                .Distinct()
+                .ToArray();
+            var b2bFfirIds = await _context.Ffirheaders
+                .AsNoTracking()
+                .Where(ffir => ffirIds.Contains(ffir.Id) && ffir.B2BJobCardId.HasValue)
+                .Select(ffir => ffir.Id)
+                .ToListAsync();
+            var b2bClaimIds = claimLinks
+                .Where(claim => (claim.RepairBillHeaderId.HasValue
+                        && b2bRepairBillIds.Contains(claim.RepairBillHeaderId.Value))
+                    || (claim.Ffirid.HasValue && b2bFfirIds.Contains(claim.Ffirid.Value)))
+                .Select(claim => claim.Id)
+                .ToHashSet();
+
             return orderGridRows
                 .GroupBy(g => g.WarrantyJcclaimId)
                 .Select(grp =>
@@ -429,6 +463,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
                         ClaimPrefix = first.ClaimNo,
                         ClaimNo = null,
                         ClaimDate = first.ClaimDate,
+                        RecordType = b2bClaimIds.Contains(grp.Key) ? "B2B" : "B2C",
                         JobCardNo = first.JobCardNo,
                         JobCardDate = first.JobCardDate,
                         InvoiceNo = first.InvoiceNo,

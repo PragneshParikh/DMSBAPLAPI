@@ -511,10 +511,16 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
         public async Task<B2BJobCardDetailDto> GetAsync(B2BCaller caller, Guid id, CancellationToken ct)
         {
             var j = await LoadForCallerAsync(caller, id, false, ct);
+            var estimateLink = await _dms.B2BJobCardEstimateLinks.AsNoTracking()
+                .Where(x => x.B2BJobCardId == j.Id)
+                .Select(x => new { x.EstimateId, x.EstimationNo })
+                .SingleOrDefaultAsync(ct);
             return new B2BJobCardDetailDto
             {
                 Id = j.Id,
                 JobCardNumber = j.JobCardNumber,
+                EstimateId = estimateLink?.EstimateId,
+                EstimationNo = estimateLink?.EstimationNo,
                 Status = j.Status.ToString(),
                 Stage = j.CurrentStage?.Label,
                 CanEdit = Editable(j.Status),
@@ -625,6 +631,27 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
         {
             if (req == null) throw new B2BValidationException("Nothing to save.");
             var dealer = (await ResolveDealerAsync(caller, req.DealerCode, true, ct))!;
+            EstimateHeader? estimate = null;
+            if (req.EstimateId.HasValue)
+            {
+                estimate = await _dms.EstimateHeaders.AsNoTracking()
+                    .Where(x => x.Id == req.EstimateId.Value && !x.IsDeleted)
+                    .SingleOrDefaultAsync(ct);
+                if (estimate == null)
+                    throw new B2BValidationException("The selected estimate does not exist or has been deleted.");
+
+                var estimateDealerCode = estimate.DealerCode?.Trim();
+                var dealerCodes = new[] { dealer.BaplDmsDealerCode, dealer.Code }
+                    .Where(x => !string.IsNullOrWhiteSpace(x));
+                if (!string.IsNullOrWhiteSpace(estimateDealerCode)
+                    && !dealerCodes.Any(x => string.Equals(x, estimateDealerCode, StringComparison.OrdinalIgnoreCase)))
+                    throw new B2BValidationException("The selected estimate belongs to a different dealer.");
+                if (string.IsNullOrWhiteSpace(estimateDealerCode) && !caller.IsAdmin)
+                    throw new B2BValidationException("The selected estimate has no dealer assigned. Ask an administrator to assign it before creating a B2B job card.");
+
+                // Verify the deployment script has been applied before creating the external JobCardScanner record.
+                await _dms.B2BJobCardEstimateLinks.AsNoTracking().AnyAsync(ct);
+            }
 
             // ---- vehicle / chassis
             var chassis = Norm(req.ChassisNo);
@@ -810,6 +837,29 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
                     vehicle.Odometer = Math.Max(vehicle.Odometer, req.OdometerAtCheckIn.Value);
                     await _db.SaveChangesAsync(ct);
                     await tx.CommitAsync(ct);
+
+                    if (estimate != null)
+                    {
+                        try
+                        {
+                            _dms.B2BJobCardEstimateLinks.Add(new B2BJobCardEstimateLink
+                            {
+                                B2BJobCardId = jobCard.Id,
+                                EstimateId = estimate.Id,
+                                EstimationNo = estimate.EstimationNo ?? "",
+                                DealerCode = dealer.BaplDmsDealerCode ?? dealer.Code,
+                                CreatedAt = DateTime.UtcNow
+                            });
+                            await _dms.SaveChangesAsync(CancellationToken.None);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "B2B job card {No} was created but the estimate link could not be saved", jobCard.JobCardNumber);
+                            throw new InvalidOperationException(
+                                $"B2B Job Card {jobCard.JobCardNumber} was created, but its estimate link could not be saved. Contact support with this job card number.",
+                                ex);
+                        }
+                    }
 
                     _logger.LogInformation("B2B job card {No} created for dealer {Dealer} by DMS user {User}", jobCard.JobCardNumber, dealer.Code, caller.UserId);
                     return new B2BSaveResultDto { Id = jobCard.Id, JobCardNumber = jobCard.JobCardNumber, Message = $"B2B Job Card {jobCard.JobCardNumber} created." };
