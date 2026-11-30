@@ -3981,6 +3981,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     from mt in materialGroup.DefaultIfEmpty()
                     join im in _context.ItemMasters on mt.ItemId equals im.Id into itemGroup
                     from im in itemGroup.DefaultIfEmpty()
+                    join partItem in _context.ItemMasters on rbd.PartItemId equals (int?)partItem.Id into partItemGroup
+                    from partItem in partItemGroup.DefaultIfEmpty()
                     where rbd.RepairBillId.HasValue && headerIds.Contains(rbd.RepairBillId.Value)
                     select new
                     {
@@ -3988,7 +3990,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         lm,
                         pwm,
                         mt,
-                        im
+                        im,
+                        partItem
                     }
                 ).ToListAsync();
 
@@ -4077,8 +4080,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 LabourDesc = isLabour ? (d.lm?.LabourDescription ?? d.pwm?.LabourName) : null,
                                 LabourRate = labourRate,
 
-                                PartitemName = isPart ? (d.im?.Itemcode ?? "") : "",
-                                PartitemDesc = isPart ? (d.im?.Itemdesc ?? "") : "",
+                                PartitemName = isPart ? (d.partItem?.Itemcode ?? d.im?.Itemcode ?? "") : "",
+                                PartitemDesc = isPart ? (d.partItem?.Itemdesc ?? d.im?.Itemdesc ?? "") : "",
                                 PartItemQty = partQty,
                                 PartItemRate = partRate,
 
