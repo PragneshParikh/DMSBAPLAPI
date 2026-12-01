@@ -2446,7 +2446,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     from jh in _context.JobCardHeaders
                     join jc in _context.JobCardCustomers
                         on jh.Id equals jc.JobCardHeaderId
-                    where jc.ChassisNo == chassisNo && jh.Jobtype != 1
+                    where jc.ChassisNo == chassisNo
+                          && jh.Jobtype != 1
+                          && (!jobCardId.HasValue || jobCardId.Value <= 0 || jh.Id != jobCardId.Value)
                     select new
                     {
                         jh.Servicehead,
