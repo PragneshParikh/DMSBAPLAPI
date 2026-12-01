@@ -207,6 +207,67 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
             }
         }
 
+        // 01.12.2026 - the list page used GetAllAsync(): every bill + every vehicle row in the database, then filtered
+        // in memory (1 lakh+ bills after the Cogxim import -> very slow). The filters now run in SQL.
+        public async Task<List<VehicleSaleBillHeader>> GetFilteredAsync(IReadOnlyCollection<string>? dealerCodes, string? search,
+            DateTime? dateFrom, DateTime? dateTo, string? status)
+        {
+            var q = _context.VehicleSaleBillHeaders.AsNoTracking().Where(x => x.IsDeleted == false);
+
+            if (dealerCodes != null && dealerCodes.Count > 0)
+            {
+                var codes = dealerCodes.ToList();
+                q = q.Where(x => codes.Contains(x.DealerCode));
+            }
+            if (dateFrom.HasValue)
+            {
+                var from = dateFrom.Value.Date;
+                q = q.Where(x => x.SaleDate >= from);
+            }
+            if (dateTo.HasValue)
+            {
+                var toExcl = dateTo.Value.Date.AddDays(1);
+                q = q.Where(x => x.SaleDate < toExcl);
+            }
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                var st = status.Trim();
+                q = q.Where(x => x.Status == st);   // SQL collation is case-insensitive, like the old ToLower() compare
+            }
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var s = search.Trim();
+                q = q.Where(x =>
+                    (x.SaleBillNo != null && x.SaleBillNo.Contains(s)) ||
+                    (x.SaleType != null && x.SaleType.Contains(s)) ||
+                    (x.Status != null && x.Status.Contains(s)) ||
+                    (x.CustomerName != null && x.CustomerName.Contains(s)) ||
+                    (x.BillingName != null && x.BillingName.Contains(s)) ||
+                    (x.Location != null && x.Location.Contains(s)));
+            }
+
+            return await q
+                .Include(x => x.VehicleSaleBillDetails)
+                .OrderByDescending(x => x.CreatedDate)
+                .AsSplitQuery()      // headers and details in 2 queries, no row multiplication
+                .ToListAsync();
+        }
+
+        public async Task<Dictionary<int, string>> GetLedgerNamesAsync(IEnumerable<int> ledgerIds)
+        {
+            var ids = ledgerIds.Distinct().ToList();
+            var result = new Dictionary<int, string>();
+            foreach (var chunk in ids.Chunk(2000))
+            {
+                var part = await _context.LedgerMasters.AsNoTracking()
+                    .Where(l => chunk.Contains(l.Id))
+                    .Select(l => new { l.Id, l.LedgerName })
+                    .ToListAsync();
+                foreach (var l in part) result[l.Id] = l.LedgerName ?? "";
+            }
+            return result;
+        }
+
         public async Task<List<VehicleSaleBillHeader>> GetAllAsync()
         {
             try

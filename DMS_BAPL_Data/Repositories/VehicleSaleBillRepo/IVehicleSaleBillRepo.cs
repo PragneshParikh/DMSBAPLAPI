@@ -15,6 +15,10 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
         Task<VehicleSaleBillResponseViewModel?> GetVehicleWithMotorDetailsByIdAsync(int id);
         Task<VehicleSaleBillHeader?> GetByIdAsync(int id);
         Task<List<VehicleSaleBillHeader>> GetAllAsync();
+        /// <summary>01.12.2026 - list filtered in SQL (dealer / date / status / search) instead of loading every bill</summary>
+        Task<List<VehicleSaleBillHeader>> GetFilteredAsync(IReadOnlyCollection<string>? dealerCodes, string? search, DateTime? dateFrom, DateTime? dateTo, string? status);
+        /// <summary>01.12.2026 - LedgerName of just these ledger ids</summary>
+        Task<Dictionary<int, string>> GetLedgerNamesAsync(IEnumerable<int> ledgerIds);
         Task UpdateAsync(VehicleSaleBillHeader entity);
         Task DeleteAsync(int id);
         Task<string?> GetLastSaleBillNo();
