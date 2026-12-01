@@ -301,7 +301,14 @@ namespace DMS_BAPL_Api.Controllers
             try
             {
 
-                var file = await _vehicleSaleBillService.DownloadSaleBillExcel(dateFrom, dateTo);
+                // 01.12.2026 - a dealer / BG employee only gets its own (mapped) dealers' bills; admin gets all
+                string? dealerCode = null;
+                if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
+                {
+                    dealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
+                    if (string.IsNullOrWhiteSpace(dealerCode)) return Forbid();
+                }
+                var file = await _vehicleSaleBillService.DownloadSaleBillExcel(dateFrom, dateTo, dealerCode);
 
                 return File(
                     file,

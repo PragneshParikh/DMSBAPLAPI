@@ -99,46 +99,13 @@ namespace DMS_BAPL_Data.Services.VehicleSaleBillService
         {
             try
             {
-                var list = await _repo.GetAllAsync();
+                // 01.12.2026 - filters run in SQL (was: load every bill + every ledger, then filter in memory).
+                // dealerCode can be a comma list (BG employee with several mapped dealers).
+                var dealerCodes = GetUserInfoFromToken.SplitCodes(dealerCode);
+                var list = await _repo.GetFilteredAsync(dealerCodes, search, dateFrom, dateTo, erpStatus);
 
-                var ledgerIds = list.Where(x => x.LedgerId.HasValue).Select(x => x.LedgerId.Value).Distinct().ToList();
-
-                var ledgers = await _ledgerRepo.GetAll();
-                var customerNames = ledgers.Where(i => ledgerIds.Contains(i.Id)).ToDictionary(i => i.Id, i => i.LedgerName);
-                // Apply search filter
-                if (!string.IsNullOrWhiteSpace(search))
-                {
-                    search = search.ToLower();
-
-                    list = list.Where(x =>
-                        (x.SaleBillNo != null && x.SaleBillNo.ToLower().Contains(search)) ||
-                        (x.SaleType != null && x.SaleType.ToLower().Contains(search)) ||
-                        (x.Status != null && x.Status.ToLower().Contains(search)) ||
-                        (x.CustomerName != null && x.CustomerName.ToLower().Contains(search)) ||
-                        (x.BillingName != null && x.BillingName.ToLower().Contains(search)) ||
-                        (x.Location != null && x.Location.ToLower().Contains(search))
-                    // (x.BillType != null && x.BillType.ToLower().Contains(search))
-                    ).ToList();
-                }
-
-                // Apply date range filter
-                if (dateFrom.HasValue)
-                {
-                    list = list.Where(x => x.SaleDate.Date >= dateFrom.Value.Date).ToList();
-                }
-
-                if (dateTo.HasValue)
-                {
-                    list = list.Where(x => x.SaleDate.Date <= dateTo.Value.Date).ToList();
-                }
-                if (!string.IsNullOrWhiteSpace(erpStatus))
-                {
-                    list = list.Where(x => x.Status.ToLower() == erpStatus.ToLower()).ToList();
-                }
-                if (!string.IsNullOrWhiteSpace(dealerCode))
-                {
-                    list = list.Where(i => i.DealerCode.ToLower() == dealerCode.ToLower()).ToList();
-                }
+                var ledgerIds = list.Where(x => x.LedgerId.HasValue).Select(x => x.LedgerId!.Value);
+                var customerNames = await _repo.GetLedgerNamesAsync(ledgerIds);
 
                 var result = list.Select(x => MapToResponse(x, customerNames)).ToList();
 
@@ -776,27 +743,14 @@ namespace DMS_BAPL_Data.Services.VehicleSaleBillService
             }
         }
 
-        public async Task<byte[]> DownloadSaleBillExcel(DateTime? dateFrom = null, DateTime? dateTo = null)
+        public async Task<byte[]> DownloadSaleBillExcel(DateTime? dateFrom = null, DateTime? dateTo = null, string? dealerCode = null)
         {
             try
             {
-
-                var headerData = await _repo.GetAllAsync();
-                var financiers = await _ledgerRepo.GetAll();
-                var financierLookup = financiers.ToDictionary(
-                            x => x.Id,
-                            x => x.LedgerName
-                        );
-
-                if (dateFrom.HasValue)
-                {
-                    headerData = headerData.Where(x => x.SaleDate.Date >= dateFrom.Value.Date).ToList();
-                }
-
-                if (dateTo.HasValue)
-                {
-                    headerData = headerData.Where(x => x.SaleDate.Date <= dateTo.Value.Date).ToList();
-                }
+                // 01.12.2026 - date / dealer filter in SQL, and only the financiers these bills use
+                var headerData = await _repo.GetFilteredAsync(GetUserInfoFromToken.SplitCodes(dealerCode), null, dateFrom, dateTo, null);
+                var financierLookup = await _repo.GetLedgerNamesAsync(
+                    headerData.Where(x => x.Financier.HasValue).Select(x => x.Financier!.Value));
 
                 var data = headerData.SelectMany(h => h.VehicleSaleBillDetails
                 .Select(d =>
