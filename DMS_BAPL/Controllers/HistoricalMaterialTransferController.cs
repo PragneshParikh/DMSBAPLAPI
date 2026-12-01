@@ -60,6 +60,7 @@ namespace DMS_BAPL_Api.Controllers
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
             [FromQuery] string? dealerCode,
+            [FromQuery] string? itemName = null,
             [FromQuery] int pageIndex = 1,
             [FromQuery] int pageSize = 100)
         {
@@ -87,6 +88,15 @@ namespace DMS_BAPL_Api.Controllers
                     query = query.Where(h => h.DocDate < toExclusive.Value);
                 if (!string.IsNullOrEmpty(dealerCode))
                     query = query.Where(h => h.DealerCode == dealerCode);
+                if (!string.IsNullOrWhiteSpace(itemName))
+                {
+                    var itemSearch = itemName.Trim();
+                    query = query.Where(h => _context.DmsMaterialTransferItems.Any(i =>
+                        i.MaterialTransferId == h.Id &&
+                        ((i.ItemName != null && i.ItemName.Contains(itemSearch)) ||
+                         (i.ItemDescription != null && i.ItemDescription.Contains(itemSearch)))
+                    ));
+                }
 
                 var totalRecords = await query.CountAsync();
 
@@ -238,7 +248,8 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> ExportExcel(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] string? dealerCode)
+            [FromQuery] string? dealerCode,
+            [FromQuery] string? itemName = null)
         {
             try
             {
@@ -261,6 +272,15 @@ namespace DMS_BAPL_Api.Controllers
                     transferQuery = transferQuery.Where(h => h.DocDate < toExclusive.Value);
                 if (!string.IsNullOrEmpty(dealerCode))
                     transferQuery = transferQuery.Where(h => h.DealerCode == dealerCode);
+                if (!string.IsNullOrWhiteSpace(itemName))
+                {
+                    var itemSearch = itemName.Trim();
+                    transferQuery = transferQuery.Where(h => _context.DmsMaterialTransferItems.Any(i =>
+                        i.MaterialTransferId == h.Id &&
+                        ((i.ItemName != null && i.ItemName.Contains(itemSearch)) ||
+                         (i.ItemDescription != null && i.ItemDescription.Contains(itemSearch)))
+                    ));
+                }
 
                 var rawExportData = await (
                     from t in transferQuery

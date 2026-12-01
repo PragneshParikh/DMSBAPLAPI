@@ -63,6 +63,13 @@ namespace DMS_BAPL_Utils.ViewModels
         public DateOnly? ExpireWarrentyDate { get; set; }
         public int? oemModelId { get; set; }
 
+        public string? CustomerEmail { get; set; }
+        public string? Address1 { get; set; }
+        public string? Address2 { get; set; }
+        public string? City { get; set; }
+        public string? State { get; set; }
+        public string? Pin { get; set; }
+
     }
     public class JobSourceViewModel
     {
@@ -147,6 +154,12 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? CustomerName { get; set; }
         public string? CustomerMobile { get; set; }
         public string? CustomerAltMobile { get; set; }
+        public string? Email { get; set; }
+        public string? Address1 { get; set; }
+        public string? Address2 { get; set; }
+        public string? City { get; set; }
+        public string? State { get; set; }
+        public string? Pin { get; set; }
         public string? ModelName { get; set; }
         public string? ChassisNo { get; set; }
         public string? RegisterNo { get; set; }

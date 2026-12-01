@@ -60,6 +60,7 @@ namespace DMS_BAPL_Api.Controllers
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
             [FromQuery] string? dealerCode,
+            [FromQuery] string? chassisNo = null,
             [FromQuery] int pageIndex = 1,
             [FromQuery] int pageSize = 100)
         {
@@ -87,6 +88,11 @@ namespace DMS_BAPL_Api.Controllers
                     query = query.Where(h => h.InvoiceDate < toExclusive.Value);
                 if (!string.IsNullOrEmpty(dealerCode))
                     query = query.Where(h => h.DealerCode == dealerCode);
+                if (!string.IsNullOrWhiteSpace(chassisNo))
+                {
+                    var ch = chassisNo.Trim();
+                    query = query.Where(h => h.ChassisNo != null && h.ChassisNo.Contains(ch));
+                }
 
                 var totalRecords = await query.CountAsync();
 
@@ -206,7 +212,8 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> ExportExcel(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] string? dealerCode)
+            [FromQuery] string? dealerCode,
+            [FromQuery] string? chassisNo = null)
         {
             try
             {
@@ -229,6 +236,11 @@ namespace DMS_BAPL_Api.Controllers
                     billQuery = billQuery.Where(h => h.InvoiceDate < toExclusive.Value);
                 if (!string.IsNullOrEmpty(dealerCode))
                     billQuery = billQuery.Where(h => h.DealerCode == dealerCode);
+                if (!string.IsNullOrWhiteSpace(chassisNo))
+                {
+                    var ch = chassisNo.Trim();
+                    billQuery = billQuery.Where(h => h.ChassisNo != null && h.ChassisNo.Contains(ch));
+                }
 
                 var rawExportData = await (
                     from b in billQuery

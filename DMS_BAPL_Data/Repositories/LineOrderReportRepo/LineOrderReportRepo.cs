@@ -38,11 +38,17 @@ namespace DMS_BAPL_Data.Repositories.LineOrderReportRepo
                 query = query.Where(x => x.DocDate <= to);
             }
 
+            if (!string.IsNullOrWhiteSpace(filter.ChassisNo))
+            {
+                var chassis = filter.ChassisNo.Trim();
+                query = query.Where(x => x.ChassisNo != null && x.ChassisNo.Contains(chassis));
+            }
+
             //query = string.Equals(filter.LineType, "Part", StringComparison.OrdinalIgnoreCase)
             //    ? query.Where(x => PartTypes.Contains(x.ItemType))
             //    : query.Where(x => LabourTypes.Contains(x.ItemType));
 
-           
+
             if (string.Equals(filter.LineType, "Part", StringComparison.OrdinalIgnoreCase))
             {
                 query = query.Where(x => PartTypes.Contains(x.ItemType));

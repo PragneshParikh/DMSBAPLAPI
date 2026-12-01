@@ -10,6 +10,7 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public string LineType { get; set; } = "All";      // "All" | "Labour" | "Part" 
         public string? DealerCode { get; set; }
+        public string? ChassisNo { get; set; }
         public DateTime? FromDate { get; set; }
         public DateTime? ToDate { get; set; }
         public int PageIndex { get; set; } = 1;

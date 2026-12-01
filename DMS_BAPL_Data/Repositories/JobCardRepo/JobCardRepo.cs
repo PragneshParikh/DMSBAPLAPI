@@ -7,6 +7,7 @@ using DMS_BAPL_Utils.ViewModels;
 using DocumentFormat.OpenXml.Bibliography;
 using DocumentFormat.OpenXml.ExtendedProperties;
 using DocumentFormat.OpenXml.Office2010.Excel;
+using DocumentFormat.OpenXml.Office2016.Drawing.ChartDrawing;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
@@ -338,9 +339,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         from i in itemGroup.DefaultIfEmpty()
 
                         let vc = _context.ChassisBatteryDetails
-                         .Where(x => x.ChassisNo == v.ChassisNo)
-                         .OrderByDescending(x => x.CreatedDate)
-                         .FirstOrDefault()
+                            .Where(x => x.ChassisNo == v.ChassisNo)
+                            .OrderByDescending(x => x.CreatedDate)
+                            .FirstOrDefault()
 
                         let existingjobCard = _context.JobCardHeaders
                             .Where(j => j.Chassisno == v.ChassisNo && j.IsDelete != true)
@@ -353,13 +354,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             on oemModelNameLower
                             equals o.ModelName.Trim().ToLower()
                             into oGroup
-
                         from o in oGroup.DefaultIfEmpty()
 
                         where h.IsLotInspected == true
-                         && v.SaleDate == null
-
-                         && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
+                           && v.SaleDate == null
+                           && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
 
                         select new LotInspectionChassisVM
                         {
@@ -372,7 +371,14 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             InwardType = h.InwardType,
                             VehiclePrevkms = existingjobCard != null ? existingjobCard.Vehiclekms : null,
 
-                            ModelName = i != null ? i.Itemname : null,
+                            SaleDate = v != null ? v.SaleDate : null,
+
+                            ModelName = (i != null && !string.IsNullOrWhiteSpace(i.Itemname))
+                                ? i.Itemname.Trim()
+                                : (o != null && !string.IsNullOrWhiteSpace(o.ModelName))
+                                    ? o.ModelName.Trim()
+                                    : null,
+
                             RegisterNo = v.RegNo,
                             BatteryNumber = vc != null ? vc.BatteryNo : null,
                             ChargerNumber = vc != null ? vc.ChargerNo : null,
@@ -396,208 +402,460 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     //var data = await (
                     //from h in _context.LotinspectionHeaders
 
-                    //join d in _context.LotinspectionDetails
-                    //on h.Id equals d.LotHeaderId
+                        //join d in _context.LotinspectionDetails
+                        //on h.Id equals d.LotHeaderId
 
-                    //join v in _context.ChassisDetails
-                    //on d.ChassisNo equals v.ChassisNo
+                        //join v in _context.ChassisDetails
+                        //on d.ChassisNo equals v.ChassisNo
 
-                    //// FIXED: same silent-drop risk as the PDI branch — left join.
-                    //join i in _context.ItemMasters
-                    //    on v.ItemCode equals i.Itemcode into itemGroup2
-                    //from i in itemGroup2.DefaultIfEmpty()
+                        //// FIXED: same silent-drop risk as the PDI branch — left join.
+                        //join i in _context.ItemMasters
+                        //    on v.ItemCode equals i.Itemcode into itemGroup2
+                        //from i in itemGroup2.DefaultIfEmpty()
 
-                    //    // FIXED: was inner — a sale bill detail row missing for this
-                    //    // chassis (data entry gap) previously hid the whole chassis.
-                    //join vsd in _context.VehicleSaleBillDetails
-                    //    on d.ChassisNo equals vsd.ChassisNo into vsdGroup
-                    //from vsd in vsdGroup.DefaultIfEmpty()
+                        //    // FIXED: was inner — a sale bill detail row missing for this
+                        //    // chassis (data entry gap) previously hid the whole chassis.
+                        //join vsd in _context.VehicleSaleBillDetails
+                        //    on d.ChassisNo equals vsd.ChassisNo into vsdGroup
+                        //from vsd in vsdGroup.DefaultIfEmpty()
 
-                    //    // FIXED: was inner, and vsh's own fields were never even used in
-                    //    // the projection below — it existed purely as a referential check.
-                    //    // Left join removes an unnecessary way to drop a valid chassis.
-                    //join vsh in _context.VehicleSaleBillHeaders
-                    //    on (vsd != null ? vsd.VehicleSaleBillId : (int?)null) equals vsh.Id into vshGroup
-                    //from vsh in vshGroup.DefaultIfEmpty()
+                        //    // FIXED: was inner, and vsh's own fields were never even used in
+                        //    // the projection below — it existed purely as a referential check.
+                        //    // Left join removes an unnecessary way to drop a valid chassis.
+                        //join vsh in _context.VehicleSaleBillHeaders
+                        //    on (vsd != null ? vsd.VehicleSaleBillId : (int?)null) equals vsh.Id into vshGroup
+                        //from vsh in vshGroup.DefaultIfEmpty()
 
-                    //    // FIXED: was inner — a chassis whose customer ledger record is
-                    //    // missing/mismatched no longer disappears entirely.
-                    //join custLg in _context.LedgerMasters
-                    //    on v.LedgerId equals custLg.Id into custLgGroup
-                    //from custLg in custLgGroup.DefaultIfEmpty()
+                        //    // FIXED: was inner — a chassis whose customer ledger record is
+                        //    // missing/mismatched no longer disappears entirely.
+                        //join custLg in _context.LedgerMasters
+                        //    on v.LedgerId equals custLg.Id into custLgGroup
+                        //from custLg in custLgGroup.DefaultIfEmpty()
 
-                    //let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
+                        //let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
 
-                    //join o in _context.OemmodelMasters
-                    //on oemModelNameLower
-                    //equals o.ModelName.Trim().ToLower()
-                    //into oGroup
+                        //join o in _context.OemmodelMasters
+                        //on oemModelNameLower
+                        //equals o.ModelName.Trim().ToLower()
+                        //into oGroup
 
-                    //from o in oGroup.DefaultIfEmpty()
+                        //from o in oGroup.DefaultIfEmpty()
 
-                    //let vc = _context.ChassisBatteryDetails
-                    //.Where(x => x.ChassisNo == v.ChassisNo)
-                    //.OrderByDescending(x => x.CreatedDate)
-                    //.FirstOrDefault()
+                        //let vc = _context.ChassisBatteryDetails
+                        //.Where(x => x.ChassisNo == v.ChassisNo)
+                        //.OrderByDescending(x => x.CreatedDate)
+                        //.FirstOrDefault()
 
-                    //let existingjobCardaftersale = _context.JobCardHeaders
-                    //    .Where(j => j.Chassisno == v.ChassisNo && j.IsDelete != true)
-                    //    .OrderByDescending(j => j.CreatedDate)
-                    //    .FirstOrDefault()
+                        //let existingjobCardaftersale = _context.JobCardHeaders
+                        //    .Where(j => j.Chassisno == v.ChassisNo && j.IsDelete != true)
+                        //    .OrderByDescending(j => j.CreatedDate)
+                        //    .FirstOrDefault()
 
-                    //where h.IsLotInspected == true
-                    //&& (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
-                    //&& v.SaleDate != null
+                        //where h.IsLotInspected == true
+                        //&& (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
+                        //&& v.SaleDate != null
 
-                    //select new LotInspectionChassisVM
-                    //{
-                    //    InvoiceNo = h.InvoiceNo,
-                    //    ChassisNumber = d.ChassisNo,
-                    //    CustomerLedgerId = custLg != null ? custLg.Id : 0,
-                    //    CustomerName = custLg != null ? custLg.LedgerName : null,
-                    //    CustomerMobile = custLg != null ? custLg.MobileNumber : null,
-                    //    SaleDate = v.SaleDate,
-                    //    ModelName = i != null ? i.Itemname : null,
-                    //    RegisterNo = v.RegNo,
-                    //    InsuranceExpDate = vsd != null ? vsd.InsExpDate : null,
-                    //    InwardType = h.InwardType,
-                    //    VehiclePrevkms = existingjobCardaftersale != null ? existingjobCardaftersale.Vehiclekms : null,
+                        //select new LotInspectionChassisVM
+                        //{
+                        //    InvoiceNo = h.InvoiceNo,
+                        //    ChassisNumber = d.ChassisNo,
+                        //    CustomerLedgerId = custLg != null ? custLg.Id : 0,
+                        //    CustomerName = custLg != null ? custLg.LedgerName : null,
+                        //    CustomerMobile = custLg != null ? custLg.MobileNumber : null,
+                        //    SaleDate = v.SaleDate,
+                        //    ModelName = i != null ? i.Itemname : null,
+                        //    RegisterNo = v.RegNo,
+                        //    InsuranceExpDate = vsd != null ? vsd.InsExpDate : null,
+                        //    InwardType = h.InwardType,
+                        //    VehiclePrevkms = existingjobCardaftersale != null ? existingjobCardaftersale.Vehiclekms : null,
 
-                    //    BatteryNumber = vc != null ? vc.BatteryNo : null,
-                    //    ChargerNumber = vc != null ? vc.ChargerNo : null,
-                    //    ControllerNo = vc != null ? vc.ControllerNo : null,
-                    //    BatteryMake = vc != null ? vc.BatteryMake : null,
-                    //    BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
-                    //    BatteryChemestry = vc != null ? vc.BatteryChemical : null,
-                    //    ConverterNo = vc != null ? vc.ConverterNo : null,
-                    //    MotorNo = vc != null ? vc.MotorNo : null,
+                        //    BatteryNumber = vc != null ? vc.BatteryNo : null,
+                        //    ChargerNumber = vc != null ? vc.ChargerNo : null,
+                        //    ControllerNo = vc != null ? vc.ControllerNo : null,
+                        //    BatteryMake = vc != null ? vc.BatteryMake : null,
+                        //    BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
+                        //    BatteryChemestry = vc != null ? vc.BatteryChemical : null,
+                        //    ConverterNo = vc != null ? vc.ConverterNo : null,
+                        //    MotorNo = vc != null ? vc.MotorNo : null,
 
-                    //    oemModelId = o != null ? o.Id : 0
-                    //}
-                    //).Distinct().ToListAsync();
+                        //    oemModelId = o != null ? o.Id : 0
+                        //}
+                        //).Distinct().ToListAsync();
 
-                    // ===================== SALE / SERVICE =====================
-                   
-                    var rows = await (
-                        from vsd in _context.VehicleSaleBillDetails
-                        join vsh in _context.VehicleSaleBillHeaders
-                            on vsd.VehicleSaleBillId equals vsh.Id
+                        //// ===================== SALE / SERVICE =====================
 
-                       
-                        join v in _context.ChassisDetails
-                            on vsd.ChassisNo equals v.ChassisNo into vGroup
-                        from v in vGroup.DefaultIfEmpty()
+                        //var rows = await (
+                        //    from vsd in _context.VehicleSaleBillDetails
+                        //    join vsh in _context.VehicleSaleBillHeaders
+                        //        on vsd.VehicleSaleBillId equals vsh.Id
 
-                        let itemCode = vsd.ItemCode ?? (v != null ? v.ItemCode : null)
 
-                        join i in _context.ItemMasters
-                            on itemCode equals i.Itemcode into itemGroup
-                        from i in itemGroup.DefaultIfEmpty()
+                        //    join v in _context.ChassisDetails
+                        //        on vsd.ChassisNo equals v.ChassisNo into vGroup
+                        //    from v in vGroup.DefaultIfEmpty()
 
-                        join custLg in _context.LedgerMasters
-                            on (int?)vsh.LedgerId equals (int?)custLg.Id into custGroup
-                        from custLg in custGroup.DefaultIfEmpty()
+                        //    let itemCode = vsd.ItemCode ?? (v != null ? v.ItemCode : null)
 
-                        let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
+                        //    join i in _context.ItemMasters
+                        //        on itemCode equals i.Itemcode into itemGroup
+                        //    from i in itemGroup.DefaultIfEmpty()
 
-                        join o in _context.OemmodelMasters
-                            on oemModelNameLower equals o.ModelName.Trim().ToLower()
-                            into oGroup
-                        from o in oGroup.DefaultIfEmpty()
+                        //    join custLg in _context.LedgerMasters
+                        //        on (int?)vsh.LedgerId equals (int?)custLg.Id into custGroup
+                        //    from custLg in custGroup.DefaultIfEmpty()
 
-                            // Lot inspection ata optional
-                        let lot = (from h in _context.LotinspectionHeaders
-                                   join d in _context.LotinspectionDetails on h.Id equals d.LotHeaderId
-                                   where d.ChassisNo == vsd.ChassisNo && h.IsLotInspected == true
-                                   select h).FirstOrDefault()
+                        //    let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
 
-                        let vc = _context.ChassisBatteryDetails
-                            .Where(x => x.ChassisNo == vsd.ChassisNo)
-                            .OrderByDescending(x => x.CreatedDate)
-                            .FirstOrDefault()
+                        //    join o in _context.OemmodelMasters
+                        //        on oemModelNameLower equals o.ModelName.Trim().ToLower()
+                        //        into oGroup
+                        //    from o in oGroup.DefaultIfEmpty()
 
-                        let existingJob = _context.JobCardHeaders
-                            .Where(j => j.Chassisno == vsd.ChassisNo && j.IsDelete != true)
-                            .OrderByDescending(j => j.CreatedDate)
-                            .FirstOrDefault()
+                        //        // Lot inspection ata optional
+                        //    let lot = (from h in _context.LotinspectionHeaders
+                        //               join d in _context.LotinspectionDetails on h.Id equals d.LotHeaderId
+                        //               where d.ChassisNo == vsd.ChassisNo && h.IsLotInspected == true
+                        //               select h).FirstOrDefault()
 
-                        let histRegNo = _context.JobCardServiceHistories
-                            .Where(x => x.ChassisNo == vsd.ChassisNo
-                                     && x.RegNo != null && x.RegNo != "")
-                            .Select(x => x.RegNo)
-                            .FirstOrDefault()
+                        //    let vc = _context.ChassisBatteryDetails
+                        //        .Where(x => x.ChassisNo == vsd.ChassisNo)
+                        //        .OrderByDescending(x => x.CreatedDate)
+                        //        .FirstOrDefault()
 
-                        where vsh.IsDeleted != true
-                           && (isSuperAdmin ||
-                               (vsh.DealerCode != null && vsh.DealerCode.Trim().ToUpper() == normalizedDealerCode))
+                        //    let existingJob = _context.JobCardHeaders
+                        //        .Where(j => j.Chassisno == vsd.ChassisNo && j.IsDelete != true)
+                        //        .OrderByDescending(j => j.CreatedDate)
+                        //        .FirstOrDefault()
 
-                        select new
-                        {
-                            BillId = vsh.Id,   
-                            Vm = new LotInspectionChassisVM
-                            {
-                                InvoiceNo = lot != null ? lot.InvoiceNo : null,
-                                ChassisNumber = vsd.ChassisNo,
-                                CustomerLedgerId = custLg != null ? custLg.Id : 0,
-                                CustomerName = custLg != null ? custLg.LedgerName : vsh.CustomerName,
-                                CustomerMobile = custLg != null ? custLg.MobileNumber : null,
-                                SaleDate = (DateTime?)vsh.SaleDate ?? (v != null ? v.SaleDate : null),
-                                ModelName = i != null ? i.Itemname : vsd.ModelName,
-                                //RegisterNo = vsd.RegNo ?? (v != null ? v.RegNo : null),
-                                RegisterNo = (vsd.RegNo != null && vsd.RegNo.Trim() != "") ? vsd.RegNo : (v != null && v.RegNo != null && v.RegNo.Trim() != "") ? v.RegNo : histRegNo,
-                                InsuranceExpDate = vsd.InsExpDate,
-                                InwardType = lot != null ? lot.InwardType : null,
-                                VehiclePrevkms = existingJob != null ? existingJob.Vehiclekms : null,
+                        //    let histRegNo = _context.JobCardServiceHistories
+                        //        .Where(x => x.ChassisNo == vsd.ChassisNo
+                        //                 && x.RegNo != null && x.RegNo != "")
+                        //        .Select(x => x.RegNo)
+                        //        .FirstOrDefault()
 
-                                BatteryNumber = vc != null ? vc.BatteryNo : vsd.Battery,
-                                ChargerNumber = vc != null ? vc.ChargerNo : vsd.ChargerNo,
-                                ControllerNo = vc != null ? vc.ControllerNo : vsd.ControllerNo,
-                                ConverterNo = vc != null ? vc.ConverterNo : vsd.ConvertorNo,
-                                BatteryMake = vc != null ? vc.BatteryMake : null,
-                                BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
-                                BatteryChemestry = vc != null ? vc.BatteryChemical : null,
-                                MotorNo = vc != null ? vc.MotorNo : null,
+                        //    where vsh.IsDeleted != true
+                        //       && (isSuperAdmin ||
+                        //           (vsh.DealerCode != null && vsh.DealerCode.Trim().ToUpper() == normalizedDealerCode))
 
-                                oemModelId = o != null ? o.Id : 0
-                            }
-                        }
-                    ).ToListAsync();
+                        //    select new
+                        //    {
+                        //        BillId = vsh.Id,   
+                        //        Vm = new LotInspectionChassisVM
+                        //        {
+                        //            InvoiceNo = lot != null ? lot.InvoiceNo : null,
+                        //            ChassisNumber = vsd.ChassisNo,
+                        //            CustomerLedgerId = custLg != null ? custLg.Id : 0,
+                        //            CustomerName = custLg != null ? custLg.LedgerName : vsh.CustomerName,
+                        //            CustomerMobile = custLg != null ? custLg.MobileNumber : null,
+                        //            SaleDate = (DateTime?)vsh.SaleDate ?? (v != null ? v.SaleDate : null),
+                        //            ModelName = i != null ? i.Itemname : vsd.ModelName,
+                        //            //RegisterNo = vsd.RegNo ?? (v != null ? v.RegNo : null),
+                        //            RegisterNo = (vsd.RegNo != null && vsd.RegNo.Trim() != "") ? vsd.RegNo : (v != null && v.RegNo != null && v.RegNo.Trim() != "") ? v.RegNo : histRegNo,
+                        //            InsuranceExpDate = vsd.InsExpDate,
+                        //            InwardType = lot != null ? lot.InwardType : null,
+                        //            VehiclePrevkms = existingJob != null ? existingJob.Vehiclekms : null,
+
+                        //            BatteryNumber = vc != null ? vc.BatteryNo : vsd.Battery,
+                        //            ChargerNumber = vc != null ? vc.ChargerNo : vsd.ChargerNo,
+                        //            ControllerNo = vc != null ? vc.ControllerNo : vsd.ControllerNo,
+                        //            ConverterNo = vc != null ? vc.ConverterNo : vsd.ConvertorNo,
+                        //            BatteryMake = vc != null ? vc.BatteryMake : null,
+                        //            BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
+                        //            BatteryChemestry = vc != null ? vc.BatteryChemical : null,
+                        //            MotorNo = vc != null ? vc.MotorNo : null,
+
+                        //            oemModelId = o != null ? o.Id : 0
+                        //        }
+                        //    }
+                        //).ToListAsync();
+
+
+                        //var data = rows
+                        //    .GroupBy(x => x.Vm.ChassisNumber)
+                        //    .Select(g => g.OrderByDescending(x => x.BillId).First().Vm)
+                        //    .ToList();
+
 
                   
-                    var data = rows
-                        .GroupBy(x => x.Vm.ChassisNumber)
-                        .Select(g => g.OrderByDescending(x => x.BillId).First().Vm)
-                        .ToList();
+                        // ===================== SALE / SERVICE (DMS_VehicleSales + VehicleSaleBill) =====================
+                        var rows = await (
+                            from vsd in _context.VehicleSaleBillDetails
+                            join vsh in _context.VehicleSaleBillHeaders
+                                on vsd.VehicleSaleBillId equals vsh.Id
 
+                            join v in _context.ChassisDetails
+                                on vsd.ChassisNo equals v.ChassisNo into vGroup
+                            from v in vGroup.DefaultIfEmpty()
 
-                    //foreach (var item in data)
-                    //{
-                    //    if (!item.SaleDate.HasValue)
-                    //        continue;
+                            let itemCode = vsd.ItemCode ?? (v != null ? v.ItemCode : null)
 
-                    //    var completedServiceCount = await (
-                    //    from jh in _context.JobCardHeaders
-                    //    join jc in _context.JobCardCustomers
-                    //    on jh.Id equals jc.JobCardHeaderId
-                    //    where jc.ChassisNo == item.ChassisNumber
-                    //    && jh.Jobtype != 1
-                    //    select jh.Id
-                    //    ).CountAsync();
+                            join i in _context.ItemMasters
+                                on itemCode equals i.Itemcode into itemGroup
+                            from i in itemGroup.DefaultIfEmpty()
 
-                    //    var nextSchedule = await _context.ModelwiseServiceSchedules
-                    //    .Where(x => x.OemmodelId == item.oemModelId)
-                    //    .OrderBy(x => x.Seqno)
-                    //    .Skip(completedServiceCount)
-                    //    .FirstOrDefaultAsync();
+                            join custLg in _context.LedgerMasters
+                                on (int?)vsh.LedgerId equals (int?)custLg.Id into custGroup
+                            from custLg in custGroup.DefaultIfEmpty()
 
-                    //    if (nextSchedule != null)
+                            let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
+
+                            join o in _context.OemmodelMasters
+                                on oemModelNameLower equals o.ModelName.Trim().ToLower()
+                                into oGroup
+                            from o in oGroup.DefaultIfEmpty()
+
+                            let lot = (from h in _context.LotinspectionHeaders
+                                       join d in _context.LotinspectionDetails on h.Id equals d.LotHeaderId
+                                       where d.ChassisNo == vsd.ChassisNo && h.IsLotInspected == true
+                                       select h).FirstOrDefault()
+
+                            let vc = _context.ChassisBatteryDetails
+                                .Where(x => x.ChassisNo == vsd.ChassisNo)
+                                .OrderByDescending(x => x.CreatedDate)
+                                .FirstOrDefault()
+
+                            let existingJob = _context.JobCardHeaders
+                                .Where(j => j.Chassisno == vsd.ChassisNo && j.IsDelete != true)
+                                .OrderByDescending(j => j.CreatedDate)
+                                .FirstOrDefault()
+
+                            let histRegNo = _context.JobCardServiceHistories
+                                .Where(x => x.ChassisNo == vsd.ChassisNo
+                                         && x.RegNo != null && x.RegNo != "")
+                                .Select(x => x.RegNo)
+                                .FirstOrDefault()
+
+                            where vsh.IsDeleted != true
+                               && (isSuperAdmin ||
+                                   (vsh.DealerCode != null && vsh.DealerCode.Trim().ToUpper() == normalizedDealerCode))
+
+                            select new
+                            {
+                                BillId = vsh.Id,
+                                Vm = new LotInspectionChassisVM
+                                {
+                                    InvoiceNo = lot != null ? lot.InvoiceNo : null,
+                                    ChassisNumber = vsd.ChassisNo,
+                                    CustomerLedgerId = custLg != null ? custLg.Id : 0,
+                                    CustomerName = custLg != null ? custLg.LedgerName : vsh.CustomerName,
+                                    CustomerMobile = custLg != null ? custLg.MobileNumber : null,
+                                    SaleDate = (DateTime?)vsh.SaleDate ?? (v != null ? v.SaleDate : null),
+                                    ModelName = i != null ? i.Itemname : vsd.ModelName,
+                                    RegisterNo = (vsd.RegNo != null && vsd.RegNo.Trim() != "")
+                                        ? vsd.RegNo
+                                        : (v != null && v.RegNo != null && v.RegNo.Trim() != "") ? v.RegNo : histRegNo,
+                                    InsuranceExpDate = vsd.InsExpDate,
+                                    InwardType = lot != null ? lot.InwardType : null,
+                                    VehiclePrevkms = existingJob != null ? existingJob.Vehiclekms : null,
+
+                                    BatteryNumber = vc != null ? vc.BatteryNo : vsd.Battery,
+                                    ChargerNumber = vc != null ? vc.ChargerNo : vsd.ChargerNo,
+                                    ControllerNo = vc != null ? vc.ControllerNo : vsd.ControllerNo,
+                                    ConverterNo = vc != null ? vc.ConverterNo : vsd.ConvertorNo,
+                                    BatteryMake = vc != null ? vc.BatteryMake : null,
+                                    BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
+                                    BatteryChemestry = vc != null ? vc.BatteryChemical : null,
+                                    MotorNo = vc != null ? vc.MotorNo : null,
+
+                                    oemModelId = o != null ? o.Id : 0
+                                }
+                            }
+                        ).ToListAsync();
+
+                        var data = rows
+                            .GroupBy(x => x.Vm.ChassisNumber)
+                            .Select(g => g.OrderByDescending(x => x.BillId).First().Vm)
+                            .ToList();
+
+                        var existingChassisSet = new HashSet<string>(
+                            data.Where(x => !string.IsNullOrWhiteSpace(x.ChassisNumber))
+                                .Select(x => x.ChassisNumber.Trim().ToUpper())
+                        );
+
+                        var dmsSalesQuery = _context.DmsVehicleSales
+                            .AsNoTracking()
+                            .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
+
+                        if (!isSuperAdmin)
+                        {
+                            dmsSalesQuery = dmsSalesQuery.Where(s =>
+                                s.DealerCode != null && s.DealerCode.Trim().ToUpper() == normalizedDealerCode);
+                        }
+
+                    //var dmsSalesRows = await (
+                    //    from s in dmsSalesQuery
+                    //    join v in _context.ChassisDetails
+                    //        on s.ChassisNo.Trim() equals v.ChassisNo into vGroup
+                    //    from v in vGroup.DefaultIfEmpty()
+
+                    //    let itemCode = v != null ? v.ItemCode : null
+                    //    join i in _context.ItemMasters
+                    //        on itemCode equals i.Itemcode into itemGroup
+                    //    from i in itemGroup.DefaultIfEmpty()
+
+                    //    let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
+                    //    join o in _context.OemmodelMasters
+                    //        on oemModelNameLower equals o.ModelName.Trim().ToLower()
+                    //        into oGroup
+                    //    from o in oGroup.DefaultIfEmpty()
+
+                    //    let vc = _context.ChassisBatteryDetails
+                    //        .Where(x => x.ChassisNo == s.ChassisNo.Trim())
+                    //        .OrderByDescending(x => x.CreatedDate)
+                    //        .FirstOrDefault()
+
+                    //    let existingJob = _context.JobCardHeaders
+                    //        .Where(j => j.Chassisno == s.ChassisNo.Trim() && j.IsDelete != true)
+                    //        .OrderByDescending(j => j.CreatedDate)
+                    //        .FirstOrDefault()
+
+                    //    let histRegNo = _context.JobCardServiceHistories
+                    //        .Where(x => x.ChassisNo == s.ChassisNo.Trim() && x.RegNo != null && x.RegNo != "")
+                    //        .Select(x => x.RegNo)
+                    //        .FirstOrDefault()
+
+                    //    select new LotInspectionChassisVM
                     //    {
-                    //        item.NextserviceDueDate =
-                    //        item.SaleDate.Value.Date.AddDays(nextSchedule.DaysFrom);
-                    //    }
-                    //}
+                    //        InvoiceNo = s.InvoiceNo,
+                    //        ChassisNumber = s.ChassisNo.Trim(),
+                    //        CustomerLedgerId = 0,
+                    //        CustomerName = s.SoldTo,
+                    //        CustomerMobile = null,
+                    //        SaleDate = v != null ? v.SaleDate : null,
+                    //        ModelName = i != null ? i.Itemname : null,
+                    //        RegisterNo = (v != null && !string.IsNullOrWhiteSpace(v.RegNo)) ? v.RegNo : histRegNo,
+                    //        InwardType = "B2C",
+                    //        VehiclePrevkms = existingJob != null ? existingJob.Vehiclekms : null,
 
-                    var chassisNos = data.Select(d => d.ChassisNumber).ToList();
+                    //        BatteryNumber = vc != null ? vc.BatteryNo : null,
+                    //        ChargerNumber = vc != null ? vc.ChargerNo : null,
+                    //        ControllerNo = vc != null ? vc.ControllerNo : null,
+                    //        ConverterNo = vc != null ? vc.ConverterNo : null,
+                    //        BatteryMake = vc != null ? vc.BatteryMake : null,
+                    //        BatteryCapacity = vc != null ? vc.BatteryCapacity : null,
+                    //        BatteryChemestry = vc != null ? vc.BatteryChemical : null,
+                    //        MotorNo = vc != null ? vc.MotorNo : null,
+
+                    //        oemModelId = o != null ? o.Id : 0
+                    //    }
+                    //).ToListAsync();
+
+                    var dmsSalesRows = await (
+                                        from s in dmsSalesQuery
+                                        join v in _context.ChassisDetails
+                                            on s.ChassisNo!.Trim() equals v.ChassisNo into vGroup
+                                        from v in vGroup.DefaultIfEmpty()
+
+                                        let itemCode = v != null ? v.ItemCode : null
+                                        join i in _context.ItemMasters
+                                            on itemCode equals i.Itemcode into itemGroup
+                                        from i in itemGroup.DefaultIfEmpty()
+
+                                        let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
+                                        join o in _context.OemmodelMasters
+                                            on oemModelNameLower equals o.ModelName.Trim().ToLower()
+                                            into oGroup
+                                        from o in oGroup.DefaultIfEmpty()
+
+                                        let vc = _context.ChassisBatteryDetails
+                                            .Where(x => x.ChassisNo == s.ChassisNo!.Trim())
+                                            .OrderByDescending(x => x.CreatedDate)
+                                            .FirstOrDefault()
+
+                                        let existingJob = _context.JobCardHeaders
+                                            .Where(j => j.Chassisno == s.ChassisNo!.Trim() && j.IsDelete != true)
+                                            .OrderByDescending(j => j.CreatedDate)
+                                            .FirstOrDefault()
+
+                                        let histRegNo = _context.JobCardServiceHistories
+                                            .Where(x => x.ChassisNo == s.ChassisNo!.Trim() && x.RegNo != null && x.RegNo != "")
+                                            .Select(x => x.RegNo)
+                                            .FirstOrDefault()
+
+                                        select new LotInspectionChassisVM
+                                        {
+                                            InvoiceNo = s.InvoiceNo,
+                                            ChassisNumber = s.ChassisNo!.Trim(),
+                                            CustomerLedgerId = 0,
+                                            CustomerName = s.SoldTo,
+                                            CustomerMobile = s.CusMob,
+                                            CustomerEmail = s.PartyEmail,
+                                            Address1 = s.Address1,
+                                            Address2 = s.Address2,
+                                            City = s.City,
+                                            State = s.State,
+                                            Pin = s.Pin,
+
+                                            SaleDate = s.InvoiceDate ?? (v != null ? v.SaleDate : null),
+                                            ModelName = (!string.IsNullOrWhiteSpace(s.ItemModel))
+                                                ? s.ItemModel.Trim()
+                                                : (!string.IsNullOrWhiteSpace(s.OEMModel))
+                                                    ? s.OEMModel.Trim()
+                                                    : (i != null && !string.IsNullOrWhiteSpace(i.Itemname))
+                                                        ? i.Itemname.Trim()
+                                                        : (o != null && !string.IsNullOrWhiteSpace(o.ModelName))
+                                                            ? o.ModelName.Trim()
+                                                            : null,
+
+                                            RegisterNo = (v != null && !string.IsNullOrWhiteSpace(v.RegNo)) ? v.RegNo : histRegNo,
+                                            InwardType = "B2C",
+                                            VehiclePrevkms = existingJob != null ? existingJob.Vehiclekms : null,
+
+                                            BatteryNumber = (vc != null && !string.IsNullOrWhiteSpace(vc.BatteryNo)) ? vc.BatteryNo : s.Battery,
+                                            ChargerNumber = (vc != null && !string.IsNullOrWhiteSpace(vc.ChargerNo)) ? vc.ChargerNo : s.ChargerNo,
+                                            ControllerNo = (vc != null && !string.IsNullOrWhiteSpace(vc.ControllerNo)) ? vc.ControllerNo : s.ControllerNo,
+                                            ConverterNo = (vc != null && !string.IsNullOrWhiteSpace(vc.ConverterNo)) ? vc.ConverterNo : s.Converter,
+                                            BatteryMake = (vc != null && !string.IsNullOrWhiteSpace(vc.BatteryMake)) ? vc.BatteryMake : s.BatteryMake,
+                                            BatteryCapacity = (vc != null && !string.IsNullOrWhiteSpace(vc.BatteryCapacity)) ? vc.BatteryCapacity : s.BatteryCapacity,
+                                            BatteryChemestry = (vc != null && !string.IsNullOrWhiteSpace(vc.BatteryChemical)) ? vc.BatteryChemical : s.BatteryChemical,
+                                            MotorNo = (!string.IsNullOrWhiteSpace(s.MotorNo))
+                                                ? s.MotorNo.Trim()
+                                                : (vc != null ? vc.MotorNo : null),
+
+                                            oemModelId = o != null ? o.Id : 0
+                                        }
+                                        ).ToListAsync();
+
+                    foreach (var dmsItem in dmsSalesRows
+                            .GroupBy(x => x.ChassisNumber.Trim().ToUpper())
+                            .Select(g => g.First()))
+                        {
+                            if (existingChassisSet.Add(dmsItem.ChassisNumber.Trim().ToUpper()))
+                            {
+                                data.Add(dmsItem);
+                            }
+                        }
+
+
+
+                        //foreach (var item in data)
+                        //{
+                        //    if (!item.SaleDate.HasValue)
+                        //        continue;
+
+                        //    var completedServiceCount = await (
+                        //    from jh in _context.JobCardHeaders
+                        //    join jc in _context.JobCardCustomers
+                        //    on jh.Id equals jc.JobCardHeaderId
+                        //    where jc.ChassisNo == item.ChassisNumber
+                        //    && jh.Jobtype != 1
+                        //    select jh.Id
+                        //    ).CountAsync();
+
+                        //    var nextSchedule = await _context.ModelwiseServiceSchedules
+                        //    .Where(x => x.OemmodelId == item.oemModelId)
+                        //    .OrderBy(x => x.Seqno)
+                        //    .Skip(completedServiceCount)
+                        //    .FirstOrDefaultAsync();
+
+                        //    if (nextSchedule != null)
+                        //    {
+                        //        item.NextserviceDueDate =
+                        //        item.SaleDate.Value.Date.AddDays(nextSchedule.DaysFrom);
+                        //    }
+                        //}
+
+                        var chassisNos = data.Select(d => d.ChassisNumber).ToList();
 
                     var serviceCounts = await (
                         from jh in _context.JobCardHeaders
@@ -1376,6 +1634,12 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         CustomerName = jobCardDetails.JobCardCustomer.CustomerName,
                         CustomerMobile = jobCardDetails.JobCardCustomer.CustomerMobile,
                         CustomerAltMobile = jobCardDetails.JobCardCustomer.CustomerAltMobile,
+                        Email = jobCardDetails.JobCardCustomer.Email,
+                        Address1 = jobCardDetails.JobCardCustomer.Address1,
+                        Address2 = jobCardDetails.JobCardCustomer.Address2,
+                        City = jobCardDetails.JobCardCustomer.City,
+                        State = jobCardDetails.JobCardCustomer.State,
+                        Pin = jobCardDetails.JobCardCustomer.Pin,
                         ModelName = jobCardDetails.JobCardCustomer.ModelName,
                         ChassisNo = jobCardDetails.JobCardCustomer.ChassisNo,
                         RegisterNo = jobCardDetails.JobCardCustomer.RegisterNo,
@@ -1915,6 +2179,12 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     customer.CustomerName = updateJobCardDetails.JobCardCustomer.CustomerName;
                     customer.CustomerMobile = updateJobCardDetails.JobCardCustomer.CustomerMobile;
                     customer.CustomerAltMobile = updateJobCardDetails.JobCardCustomer.CustomerAltMobile;
+                    customer.Email = updateJobCardDetails.JobCardCustomer.Email;
+                    customer.Address1 = updateJobCardDetails.JobCardCustomer.Address1;
+                    customer.Address2 = updateJobCardDetails.JobCardCustomer.Address2;
+                    customer.City = updateJobCardDetails.JobCardCustomer.City;
+                    customer.State = updateJobCardDetails.JobCardCustomer.State;
+                    customer.Pin = updateJobCardDetails.JobCardCustomer.Pin;
                     customer.ModelName = updateJobCardDetails.JobCardCustomer.ModelName;
                     customer.ChassisNo = updateJobCardDetails.JobCardCustomer.ChassisNo;
                     customer.RegisterNo = updateJobCardDetails.JobCardCustomer.RegisterNo;
@@ -2890,22 +3160,123 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             await _context.SaveChangesAsync();
             return true;
         }
-        public async Task<InspectedChassisListVM> GetInspectedChassisListDropdown(string dealerCode)
+        //public async Task<InspectedChassisListVM> GetInspectedChassisListDropdown(string dealerCode)
+        //{
+        //    var result = await (
+        //        from h in _context.LotinspectionHeaders
+        //        join d in _context.LotinspectionDetails
+        //            on h.Id equals d.LotHeaderId
+        //        where h.IsLotInspected == true
+        //              && h.DealerCode == dealerCode
+        //        select d.ChassisNo
+        //    )
+        //    .Distinct()
+        //    .ToListAsync();
+
+        //    return new InspectedChassisListVM
+        //    {
+        //        ChassisNo = result
+        //    };
+        //}
+
+
+        public Task<InspectedChassisListVM> GetInspectedChassisListDropdown(string dealerCode)
         {
-            var result = await (
+            return GetInspectedChassisListDropdown(dealerCode, null);
+        }
+
+        public async Task<InspectedChassisListVM> GetInspectedChassisListDropdown(string? dealerCode, int? jobTypeId)
+        {
+            if (dealerCode?.Trim().ToLower() == "null")
+            {
+                dealerCode = null;
+            }
+
+            bool isSuperAdmin = string.IsNullOrWhiteSpace(dealerCode);
+            var normalizedDealerCode = dealerCode?.Trim().ToUpper();
+
+            if (jobTypeId != 1)
+            {
+                var salesQuery = _context.DmsVehicleSales
+                    .AsNoTracking()
+                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
+
+                if (!isSuperAdmin)
+                {
+                    salesQuery = salesQuery.Where(x => x.DealerCode != null && x.DealerCode.Trim().ToUpper() == normalizedDealerCode);
+                }
+
+                var salesChassis = await salesQuery
+                    .Select(x => x.ChassisNo!.Trim())
+                    .Distinct()
+                    .OrderBy(x => x)
+                    .ToListAsync();
+
+                return new InspectedChassisListVM { ChassisNo = salesChassis };
+            }
+
+            var pdiQuery =
                 from h in _context.LotinspectionHeaders
                 join d in _context.LotinspectionDetails
                     on h.Id equals d.LotHeaderId
                 where h.IsLotInspected == true
-                      && h.DealerCode == dealerCode
-                select d.ChassisNo
-            )
-            .Distinct()
-            .ToListAsync();
+                      && d.ChassisNo != null && d.ChassisNo.Trim() != ""
+                select new { h.DealerCode, ChassisNo = d.ChassisNo!.Trim() };
+
+            if (!isSuperAdmin)
+            {
+                pdiQuery = pdiQuery.Where(x => x.DealerCode != null && x.DealerCode.Trim().ToUpper() == normalizedDealerCode);
+            }
+
+            var pdiChassis = await pdiQuery
+                .Select(x => x.ChassisNo)
+                .Distinct()
+                .OrderBy(x => x)
+                .ToListAsync();
 
             return new InspectedChassisListVM
             {
-                ChassisNo = result
+                ChassisNo = pdiChassis
+            };
+        }
+
+        public async Task<InspectedChassisListVM> GetVehicleSalesChassisDropdown(string? dealerCode, string? searchText = null)
+        {
+            if (dealerCode?.Trim().ToLower() == "null")
+            {
+                dealerCode = null;
+            }
+
+            bool isSuperAdmin = string.IsNullOrWhiteSpace(dealerCode);
+            var normalizedDealerCode = dealerCode?.Trim().ToUpper();
+            var normalizedSearch = searchText?.Trim().ToLower();
+
+            var query = _context.DmsVehicleSales
+                .AsNoTracking()
+                .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
+
+            if (!isSuperAdmin)
+            {
+                query = query.Where(x => x.DealerCode != null && x.DealerCode.Trim().ToUpper() == normalizedDealerCode);
+            }
+
+            if (!string.IsNullOrWhiteSpace(normalizedSearch))
+            {
+                query = query.Where(x =>
+                    x.ChassisNo!.ToLower().Contains(normalizedSearch) ||
+                    (x.InvoiceNo != null && x.InvoiceNo.ToLower().Contains(normalizedSearch)) ||
+                    (x.SoldTo != null && x.SoldTo.ToLower().Contains(normalizedSearch)));
+            }
+
+            var chassisList = await query
+                .Select(x => x.ChassisNo!.Trim())
+                .Distinct()
+                .OrderBy(x => x)
+                .ToListAsync();
+
+            return new InspectedChassisListVM
+            {
+                ChassisNo = chassisList
             };
         }
         //public async Task<List<JobCardlistDetailsViewModel>> GetJobCardListRepairBill(JobCardSearchVM search)
