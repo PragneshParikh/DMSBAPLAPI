@@ -5209,6 +5209,7 @@ public partial class BapldmsvadContext : DbContext
     public virtual DbSet<InvoiceDispatch> InvoiceDispatches { get; set; }
     public virtual DbSet<DispatchMaster> DispatchMasters { get; set; }
     public virtual DbSet<ImpersonationLog> ImpersonationLogs { get; set; }
+    public virtual DbSet<DmsVehicleSale> DmsVehicleSales { get; set; }
 
 
 
@@ -10215,6 +10216,38 @@ public partial class BapldmsvadContext : DbContext
                 .HasForeignKey(d => d.ZeroHoursHeaderId)
                 .OnDelete(DeleteBehavior.Cascade)
                 .HasConstraintName("FK_NewZeroHoursJobDetail_Header");
+        });
+        modelBuilder.Entity<DmsVehicleSale>(entity =>
+        {
+            entity.ToTable("DMS_VehicleSales");
+
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.ChassisNo)
+                .HasMaxLength(100);
+
+            entity.Property(e => e.DealerCode)
+                .HasMaxLength(50);
+
+            entity.Property(e => e.InvoiceNo)
+                .HasMaxLength(100);
+
+            entity.Property(e => e.FinAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.ItemRate).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.InsuAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.RegnAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.AcsryAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.PreGSTDiscAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.PostGSTDisc).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.FameII).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.StateFameII).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.SGSTPer).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.SGSTAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.CGSTPer).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.CGSTAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.IGSTPer).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.IGSTAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.NetAmount).HasColumnType("decimal(18, 2)");
         });
 
         OnModelCreatingPartial(modelBuilder);

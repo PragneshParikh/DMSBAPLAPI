@@ -103,5 +103,7 @@ namespace DMS_BAPL_Data.Services.LineOrderReportService
 
             return await _excelService.GenerateExcel(model);
         }
+
+
     }
 }
