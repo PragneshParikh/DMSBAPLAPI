@@ -624,6 +624,15 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
             await _context.SaveChangesAsync();
         }
 
+        public async Task<(bool Exists, bool Submitted, string? ReferenceNo)> GetSubmitStateAsync(string poNumber)
+        {
+            var po = await _context.PurchaseOrders.AsNoTracking()
+                .Where(x => x.Ponumber == poNumber)
+                .Select(x => new { x.Status, x.ReferenceNo })
+                .FirstOrDefaultAsync();
+            return po == null ? (false, false, null) : (true, po.Status == true, po.ReferenceNo);
+        }
+
         public async Task<bool> UpdatePOStatusAsync(UpdatePOStatusViewModel updatePOStatusViewModel)
         {
             try
