@@ -63,6 +63,9 @@ namespace DMS_BAPL_Api.Controllers
 
                 var result = await _chassisDetailService.UpdateNewLedgerForChassis(Convert.ToInt32(ledgerId), dealerCode, chassisNo, userId);
 
+                if (!result)
+                    return NotFound("No matching chassis or historical vehicle sale was found.");
+
                 return Ok(result);
             }
             catch

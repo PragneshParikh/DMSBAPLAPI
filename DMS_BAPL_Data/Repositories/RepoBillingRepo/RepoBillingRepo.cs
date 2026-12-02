@@ -87,6 +87,7 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                     } : null,
                     CurrentParty = ld != null ? new PartyDetailsViewModel
                     {
+                        LedgerId = ld.Id,
                         PartyName = ld.LedgerName ?? string.Empty,
                         PartyMobile = ld.MobileNumber ?? string.Empty,
                         PartyAltMobile = ld.AlternateMobileNo ?? string.Empty,
@@ -100,7 +101,7 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                     VehicleDetailsRaw = new VehicleDetailsViewModel
                     {
                         ChassisNo = cd.ChassisNo,
-                        RegNo = vd != null ? vd.RegNo : string.Empty,
+                        RegNo = vd != null ? vd.RegNo : cd.RegNo ?? string.Empty,
                         SaleDate = cd.SaleDate,
                         ItemCode = cd.ItemCode,
                         ModelName = vd != null ? vd.ModelName : string.Empty,
@@ -117,12 +118,52 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
 
             if (baseVehicle == null)
             {
+                var normalizedChassis = (chassis ?? string.Empty).Trim().ToUpper();
+                var historicalSales = await _context.DmsVehicleSales
+                    .AsNoTracking()
+                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == normalizedChassis)
+                    .OrderBy(x => x.InvoiceDate)
+                    .ThenBy(x => x.Id)
+                    .ToListAsync();
+
+                if (historicalSales.Count > 0)
+                    return await GetHistoricalRepoBillingByChassis(normalizedChassis, historicalSales);
+
                 return new JsonResult(new
                 {
                     DealerDetails = new List<DealerInfoViewModel>(),
                     PartyDetails = new List<PartyDetailsViewModel>(),
                     VehicleDetails = (VehicleDetailsViewModel)null
                 });
+            }
+
+            var historicalSalesForVehicle = await _context.DmsVehicleSales
+                .AsNoTracking()
+                .Where(x => x.ChassisNo != null &&
+                    x.ChassisNo.Trim().ToUpper() == baseVehicle.ChassisNo.Trim().ToUpper())
+                .OrderBy(x => x.InvoiceDate)
+                .ThenBy(x => x.Id)
+                .ToListAsync();
+
+            var latestHistoricalSale = historicalSalesForVehicle.LastOrDefault();
+            if (latestHistoricalSale != null)
+            {
+                var vehicle = baseVehicle.VehicleDetailsRaw;
+                vehicle.SaleDate ??= latestHistoricalSale.InvoiceDate;
+                if (string.IsNullOrWhiteSpace(vehicle.ModelName))
+                    vehicle.ModelName = latestHistoricalSale.ItemModel ?? latestHistoricalSale.OEMModel ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.ColorName))
+                    vehicle.ColorName = latestHistoricalSale.ColorCode ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.RegNo))
+                {
+                    vehicle.RegNo = await _context.JobCardServiceHistories
+                        .AsNoTracking()
+                        .Where(x => x.ChassisNo != null &&
+                            x.ChassisNo.Trim().ToUpper() == baseVehicle.ChassisNo.Trim().ToUpper() &&
+                            !string.IsNullOrWhiteSpace(x.RegNo))
+                        .Select(x => x.RegNo)
+                        .FirstOrDefaultAsync() ?? string.Empty;
+                }
             }
 
             // History
@@ -142,6 +183,7 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 from ld in ldJoin.DefaultIfEmpty()
 
                 where h.ChassisNo == baseVehicle.ChassisNo
+                orderby h.TransDate
 
                 select new
                 {
@@ -176,24 +218,85 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 .AsNoTracking()
                 .ToListAsync();
 
-            var dealerList = historyRecords
-                .Where(x => x.DealerDetails != null)
-                .Select(x => x.DealerDetails)
-                .ToList();
+            var dealerList = new List<DealerInfoViewModel>();
+            var partyList = new List<PartyDetailsViewModel>();
 
-            var partyList = historyRecords
-                .Where(x => x.PartyDetails != null)
-                .Select(x => x.PartyDetails)
-                .ToList();
+            static bool SameParty(PartyDetailsViewModel first, PartyDetailsViewModel second)
+            {
+                var firstMobile = first.PartyMobile?.Trim();
+                var secondMobile = second.PartyMobile?.Trim();
+                if (!string.IsNullOrWhiteSpace(firstMobile) && !string.IsNullOrWhiteSpace(secondMobile))
+                    return string.Equals(firstMobile, secondMobile, StringComparison.OrdinalIgnoreCase);
 
-            // Append current owner/dealer at the end
+                return !string.IsNullOrWhiteSpace(first.PartyName) &&
+                    string.Equals(first.PartyName.Trim(), second.PartyName?.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            static string DealerKey(DealerInfoViewModel dealer) =>
+                !string.IsNullOrWhiteSpace(dealer.DealerCode)
+                    ? $"{dealer.DealerCode.Trim().ToUpperInvariant()}:{dealer.DealerLocation?.Trim().ToUpperInvariant()}"
+                    : $"{dealer.DealerName?.Trim().ToUpperInvariant()}:{dealer.DealerLocation?.Trim().ToUpperInvariant()}";
+
+            foreach (var sale in historicalSalesForVehicle)
+            {
+                if (!string.IsNullOrWhiteSpace(sale.SoldTo))
+                {
+                    var party = new PartyDetailsViewModel
+                    {
+                        PartyName = sale.SoldTo,
+                        PartyMobile = sale.CusMob ?? string.Empty,
+                        PartyAltMobile = string.Empty,
+                        Address1 = sale.Address1 ?? string.Empty,
+                        Address2 = sale.Address2 ?? string.Empty,
+                        City = sale.City,
+                        State = sale.State,
+                        Pin = sale.Pin,
+                        Email = sale.PartyEmail
+                    };
+                    if (partyList.All(x => !SameParty(x, party)))
+                        partyList.Add(party);
+                }
+
+                if (!string.IsNullOrWhiteSpace(sale.DealerCode) || !string.IsNullOrWhiteSpace(sale.DealerName))
+                {
+                    var dealer = new DealerInfoViewModel
+                    {
+                        DealerCode = sale.DealerCode ?? string.Empty,
+                        DealerName = sale.DealerName ?? string.Empty,
+                        DealerLocation = sale.Location ?? string.Empty,
+                        DealerEmail = string.Empty,
+                        MobileNo = string.Empty,
+                        Email = string.Empty,
+                        Address = string.Empty,
+                        DealerCity = sale.LocationCity ?? string.Empty,
+                        DealerState = string.Empty
+                    };
+                    if (dealerList.All(x => DealerKey(x) != DealerKey(dealer)))
+                        dealerList.Add(dealer);
+                }
+            }
+
+            foreach (var history in historyRecords)
+            {
+                if (history.DealerDetails != null &&
+                    dealerList.All(x => DealerKey(x) != DealerKey(history.DealerDetails)))
+                    dealerList.Add(history.DealerDetails);
+
+                if (history.PartyDetails != null &&
+                    partyList.All(x => !SameParty(x, history.PartyDetails)))
+                    partyList.Add(history.PartyDetails);
+            }
+
             if (baseVehicle.CurrentDealer != null)
             {
+                var currentDealerKey = DealerKey(baseVehicle.CurrentDealer);
+                dealerList.RemoveAll(x => DealerKey(x) == currentDealerKey);
                 dealerList.Add(baseVehicle.CurrentDealer);
             }
 
             if (baseVehicle.CurrentParty != null)
             {
+                partyList.RemoveAll(x => SameParty(x, baseVehicle.CurrentParty));
                 partyList.Add(baseVehicle.CurrentParty);
             }
 
@@ -285,6 +388,149 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 PartyDetails = partyList,
                 VehicleDetails = vehicleDetails
             });
+        }
+
+        private async Task<JsonResult> GetHistoricalRepoBillingByChassis(
+            string chassisNo,
+            List<DmsVehicleSale> sales)
+        {
+            var latestSale = sales[^1];
+            var componentRows = await _context.ChassisBatteryDetails
+                .AsNoTracking()
+                .Where(x => x.ChassisNo == chassisNo)
+                .ToListAsync();
+
+            var batteries = componentRows
+                .Where(x => !string.IsNullOrWhiteSpace(x.BatteryNo))
+                .GroupBy(x => x.BatteryOrderNo)
+                .Select(g => g.OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate).First())
+                .Select(x => new BatteryViewModel
+                {
+                    SerialNo = x.BatteryOrderNo ?? 0,
+                    BatteryNo = x.BatteryNo,
+                    Capacity = x.BatteryCapacity,
+                    BatteryMake = x.BatteryMake,
+                    ChemicalType = x.BatteryChemical
+                })
+                .OrderBy(x => x.SerialNo)
+                .ToList();
+            if (batteries.Count == 0 && !string.IsNullOrWhiteSpace(latestSale.Battery))
+            {
+                batteries.Add(new BatteryViewModel
+                {
+                    SerialNo = 1,
+                    BatteryNo = latestSale.Battery,
+                    Capacity = latestSale.BatteryCapacity,
+                    BatteryMake = latestSale.BatteryMake,
+                    ChemicalType = latestSale.BatteryChemical
+                });
+            }
+
+            var vehicleDetails = new VehicleDetailsViewModel
+            {
+                ChassisNo = chassisNo,
+                RegNo = await _context.JobCardServiceHistories
+                    .AsNoTracking()
+                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == chassisNo && x.RegNo != null)
+                    .Select(x => x.RegNo)
+                    .FirstOrDefaultAsync() ?? string.Empty,
+                EngineNo = string.Empty,
+                SaleDate = latestSale.InvoiceDate,
+                ItemCode = string.Empty,
+                ModelName = latestSale.ItemModel ?? latestSale.OEMModel ?? string.Empty,
+                ColorName = latestSale.ColorCode ?? string.Empty,
+                InsuranceDate = null,
+                PolicyNo = string.Empty,
+                PolicyExpiryDate = null,
+                InsuranceCompany = string.Empty,
+                InsuranceCompanyId = null,
+                FuelType = string.Empty,
+                EngineHealthSubscriptionDate = null,
+                MonthlySubsidyDate = null,
+                OwnershipType = string.Empty,
+                Batteries = batteries,
+                Chargers = MapHistoricalComponents(
+                    componentRows
+                        .OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate)
+                        .Select(x => (x.ChargerOrderNo, x.ChargerNo)),
+                    latestSale.ChargerNo),
+                Converters = MapHistoricalComponents(
+                    componentRows
+                        .OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate)
+                        .Select(x => (x.ConverterOrderNo, x.ConverterNo)),
+                    latestSale.Converter),
+                Controllers = MapHistoricalComponents(
+                    componentRows
+                        .OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate)
+                        .Select(x => (x.ControllerOrderNo, x.ControllerNo)),
+                    latestSale.ControllerNo),
+                Motors = MapHistoricalComponents(
+                    componentRows
+                        .OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate)
+                        .Select(x => (x.MotorOrderNo, x.MotorNo)),
+                    latestSale.MotorNo)
+            };
+
+            var dealerDetails = sales
+                .Select((sale, index) => new DealerInfoViewModel
+                {
+                    DealerCode = sale.DealerCode ?? string.Empty,
+                    DealerName = sale.DealerName ?? string.Empty,
+                    DealerLocation = sale.Location ?? string.Empty,
+                    DealerEmail = string.Empty,
+                    MobileNo = string.Empty,
+                    Email = string.Empty,
+                    Address = string.Empty,
+                    DealerCity = sale.LocationCity ?? sale.City ?? string.Empty,
+                    DealerState = sale.State ?? string.Empty,
+                    DealerOrder = ToRoman(index + 1)
+                })
+                .ToList();
+
+            var partyDetails = sales
+                .Select((sale, index) => new PartyDetailsViewModel
+                {
+                    PartyName = sale.SoldTo ?? string.Empty,
+                    PartyMobile = sale.CusMob ?? string.Empty,
+                    PartyAltMobile = string.Empty,
+                    Address1 = sale.Address1 ?? string.Empty,
+                    Address2 = sale.Address2 ?? string.Empty,
+                    City = sale.City,
+                    State = sale.State,
+                    Email = sale.PartyEmail,
+                    Pin = sale.Pin,
+                    OwnerOrder = ToRoman(index + 1)
+                })
+                .ToList();
+
+            return new JsonResult(new
+            {
+                DealerDetails = dealerDetails,
+                PartyDetails = partyDetails,
+                VehicleDetails = vehicleDetails
+            });
+        }
+
+        private static List<ComponentViewModel> MapHistoricalComponents(
+            IEnumerable<(int? Order, string? Number)> values,
+            string? fallback)
+        {
+            var components = values
+                .Where(x => !string.IsNullOrWhiteSpace(x.Number))
+                .GroupBy(x => x.Order)
+                .Select(g => g.First())
+                .Select(x => new ComponentViewModel
+                {
+                    SerialNo = x.Order ?? 1,
+                    ComponentNo = x.Number ?? string.Empty
+                })
+                .OrderBy(x => x.SerialNo)
+                .ToList();
+
+            if (components.Count == 0 && !string.IsNullOrWhiteSpace(fallback))
+                components.Add(new ComponentViewModel { SerialNo = 1, ComponentNo = fallback });
+
+            return components;
         }
     }
 

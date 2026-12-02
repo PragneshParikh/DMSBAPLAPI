@@ -47,5 +47,6 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         Task<List<LabourCodeDetails>> GetFreeServiceLabour(int jobId, string? dealerCode);
 
         Task MarkJobCardAsDeleted(int jobId, string updatedBy);
+        Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(string searchText, int pageIndex);
     }
 }
