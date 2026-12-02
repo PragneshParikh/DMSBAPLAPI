@@ -149,6 +149,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(VehicleSalesChassisSearchVM), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> SearchVehicleSalesChassis(
             [FromQuery] string searchText,
@@ -163,9 +164,16 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrWhiteSpace(searchText) || searchText.Trim().Length < 2)
                     return BadRequest("Enter at least two characters to search chassis numbers.");
 
+                var dealerCodes = GetUserInfoFromToken.GetUserGroup(HttpContext)
+                    ? null
+                    : GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                if (dealerCodes is { Count: 0 })
+                    return Forbid();
+
                 var result = await _jobCardRepo.SearchVehicleSalesChassis(
                     searchText.Trim(),
-                    Math.Max(pageIndex, 0));
+                    Math.Max(pageIndex, 0),
+                    dealerCodes);
 
                 return Ok(result);
             }

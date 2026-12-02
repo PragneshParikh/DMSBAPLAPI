@@ -36,15 +36,35 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
             };
         }
 
+        private static JsonResult CreateEmptyRepoBillingResult() =>
+            new(new
+            {
+                DealerDetails = new List<DealerInfoViewModel>(),
+                PartyDetails = new List<PartyDetailsViewModel>(),
+                VehicleDetails = (VehicleDetailsViewModel)null
+            });
+
         public RepoBillingRepo(BapldmsvadContext context)
         {
             _context = context;
         }
 
-        public async Task<JsonResult> GetRepoBillingByChassis(string chassis, string regNo)
+        public async Task<JsonResult> GetRepoBillingByChassis(
+            string chassis,
+            string regNo,
+            IReadOnlyCollection<string>? dealerCodes)
         {
+            var normalizedDealerCodes = dealerCodes?
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Select(code => code.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (dealerCodes != null && normalizedDealerCodes?.Length == 0)
+                return CreateEmptyRepoBillingResult();
+
             // 1. Fetch the base vehicle registration and current dealer/party info
-            var baseVehicle = await (
+            var baseVehicleQuery = (
                 from cd in _context.ChassisDetails
 
                 join vd in _context.VehicleSaleBillDetails
@@ -72,6 +92,7 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
 
                 select new
                 {
+                    DealerId = cd.DealerId,
                     ChassisNo = cd.ChassisNo,
                     CurrentDealer = di != null ? new DealerInfoViewModel
                     {
@@ -113,15 +134,24 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                         InsuranceCompany = ic != null ? ic.LedgerName : string.Empty
                     }
                 })
-                .AsNoTracking()
-                .FirstOrDefaultAsync();
+                .AsNoTracking();
+
+            if (normalizedDealerCodes != null)
+                baseVehicleQuery = baseVehicleQuery.Where(x => normalizedDealerCodes.Contains(x.DealerId));
+
+            var baseVehicle = await baseVehicleQuery.FirstOrDefaultAsync();
 
             if (baseVehicle == null)
             {
                 var normalizedChassis = (chassis ?? string.Empty).Trim().ToUpper();
-                var historicalSales = await _context.DmsVehicleSales
+                var historicalSalesQuery = _context.DmsVehicleSales
                     .AsNoTracking()
-                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == normalizedChassis)
+                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == normalizedChassis);
+                if (normalizedDealerCodes != null)
+                    historicalSalesQuery = historicalSalesQuery.Where(x =>
+                        x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+
+                var historicalSales = await historicalSalesQuery
                     .OrderBy(x => x.InvoiceDate)
                     .ThenBy(x => x.Id)
                     .ToListAsync();
@@ -129,18 +159,18 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 if (historicalSales.Count > 0)
                     return await GetHistoricalRepoBillingByChassis(normalizedChassis, historicalSales);
 
-                return new JsonResult(new
-                {
-                    DealerDetails = new List<DealerInfoViewModel>(),
-                    PartyDetails = new List<PartyDetailsViewModel>(),
-                    VehicleDetails = (VehicleDetailsViewModel)null
-                });
+                return CreateEmptyRepoBillingResult();
             }
 
-            var historicalSalesForVehicle = await _context.DmsVehicleSales
+            var historicalSalesQueryForVehicle = _context.DmsVehicleSales
                 .AsNoTracking()
                 .Where(x => x.ChassisNo != null &&
-                    x.ChassisNo.Trim().ToUpper() == baseVehicle.ChassisNo.Trim().ToUpper())
+                    x.ChassisNo.Trim().ToUpper() == baseVehicle.ChassisNo.Trim().ToUpper());
+            if (normalizedDealerCodes != null)
+                historicalSalesQueryForVehicle = historicalSalesQueryForVehicle.Where(x =>
+                    x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+
+            var historicalSalesForVehicle = await historicalSalesQueryForVehicle
                 .OrderBy(x => x.InvoiceDate)
                 .ThenBy(x => x.Id)
                 .ToListAsync();
@@ -167,8 +197,15 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
             }
 
             // History
+            var historyQuery = _context.ChassisDetailsD2dhistories
+                .AsNoTracking()
+                .Where(x => x.ChassisNo == baseVehicle.ChassisNo);
+            if (normalizedDealerCodes != null)
+                historyQuery = historyQuery.Where(x =>
+                    x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode));
+
             var historyRecords = await (
-                from h in _context.ChassisDetailsD2dhistories
+                from h in historyQuery
 
                 join di in _context.DealerMasters
                     on h.DealerCode equals di.Dealercode into DealerInfo
@@ -182,7 +219,6 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                     on h.LedgerId equals ld.Id into ldJoin
                 from ld in ldJoin.DefaultIfEmpty()
 
-                where h.ChassisNo == baseVehicle.ChassisNo
                 orderby h.TransDate
 
                 select new

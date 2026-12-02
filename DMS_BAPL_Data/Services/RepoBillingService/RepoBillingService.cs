@@ -18,6 +18,10 @@ namespace DMS_BAPL_Data.Services.RepoBillingService
             _repoBillingRepo = repoBillingRepo;
         }
 
-        Task<JsonResult> IRepoBillingService.GetRepoBillingByChassis(string chassis, string regNo) => _repoBillingRepo.GetRepoBillingByChassis(chassis, regNo);
+        Task<JsonResult> IRepoBillingService.GetRepoBillingByChassis(
+            string chassis,
+            string regNo,
+            IReadOnlyCollection<string>? dealerCodes) =>
+            _repoBillingRepo.GetRepoBillingByChassis(chassis, regNo, dealerCodes);
     }
 }

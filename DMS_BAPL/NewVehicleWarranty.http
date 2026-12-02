@@ -1,0 +1,17 @@
+@baseUrl = http://localhost:5215/api
+@token = replace-with-a-valid-access-token
+
+### List current sold vehicles
+GET {{baseUrl}}/new-vehicle-warranty/list?pageIndex=1&pageSize=25
+Authorization: Bearer {{token}}
+
+### Export filtered current warranty report
+GET {{baseUrl}}/new-vehicle-warranty/export
+Authorization: Bearer {{token}}
+
+### Import without a file returns a validation error
+POST {{baseUrl}}/new-vehicle-warranty/import
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=WarrantyImportBoundary
+
+--WarrantyImportBoundary--
