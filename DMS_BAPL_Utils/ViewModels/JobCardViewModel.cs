@@ -426,6 +426,12 @@ namespace DMS_BAPL_Utils.ViewModels
         public List<string>? ChassisNo { get; set; } = new();
     }
 
+    public class VehicleSalesChassisSearchVM
+    {
+        public List<string> ChassisNo { get; set; } = new();
+        public bool HasMore { get; set; }
+    }
+
     public class IssueTypebasedJobDetails
     {
         public int RepairBillHeaderId { get; set; }

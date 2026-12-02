@@ -160,11 +160,23 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                 join cust in _context.LedgerMasters on sh.LedgerId equals cust.Id into custInfo
                 from cust in custInfo.DefaultIfEmpty()
 
+                join currentCustomer in _context.LedgerMasters
+                    on (cd != null ? cd.LedgerId : null) equals (int?)currentCustomer.Id into currentCustomerInfo
+                from currentCustomer in currentCustomerInfo.DefaultIfEmpty()
+
                 join st in _context.States on cust.State equals st.StateId into stateInfo
                 from st in stateInfo.DefaultIfEmpty()
 
                 join ct in _context.Cities on cust.City equals ct.CityId into cityInfo
                 from ct in cityInfo.DefaultIfEmpty()
+
+                join currentState in _context.States
+                    on (currentCustomer != null ? currentCustomer.State : null) equals currentState.StateId into currentStateInfo
+                from currentState in currentStateInfo.DefaultIfEmpty()
+
+                join currentCity in _context.Cities
+                    on (currentCustomer != null ? currentCustomer.City : null) equals currentCity.CityId into currentCityInfo
+                from currentCity in currentCityInfo.DefaultIfEmpty()
 
                 let vc = _context.ChassisBatteryDetails
                             .Where(x => x.ChassisNo == sd.ChassisNo)
@@ -182,13 +194,13 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                     ChassisNo = sd.ChassisNo,
                     SaleDate = sh.SaleDate,
                     DealerCode = sh.DealerCode,
-                    CustomerLedgerId = cust != null ? cust.Id : 0,
-                    CustomerName = sh.CustomerName ?? (cust != null ? cust.LedgerName : null),
-                    MobileNo = cust != null ? cust.MobileNumber : null,
-                    Address = cust != null ? cust.Address : null,
-                    Pincode = cust != null ? cust.Pin : null,
-                    StateName = st != null ? st.StateName : null,
-                    CityName = ct != null ? ct.CityName : null,
+                    CustomerLedgerId = currentCustomer != null ? currentCustomer.Id : cust != null ? cust.Id : 0,
+                    CustomerName = currentCustomer != null ? currentCustomer.LedgerName : sh.CustomerName ?? (cust != null ? cust.LedgerName : null),
+                    MobileNo = currentCustomer != null ? currentCustomer.MobileNumber : cust != null ? cust.MobileNumber : null,
+                    Address = currentCustomer != null ? currentCustomer.Address : cust != null ? cust.Address : null,
+                    Pincode = currentCustomer != null ? currentCustomer.Pin : cust != null ? cust.Pin : null,
+                    StateName = currentState != null ? currentState.StateName : st != null ? st.StateName : null,
+                    CityName = currentCity != null ? currentCity.CityName : ct != null ? ct.CityName : null,
 
                     ModelName = i != null ? i.Itemname : sd.ModelName,
                     ColourName = cl != null ? cl.Colorname : null,

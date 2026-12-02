@@ -515,18 +515,26 @@ namespace DMS_BAPL_Data.Repositories.LedgerMasterRepo
             try
             {
                 string dealerSuffix = dealerCode.Length >= 4 ? dealerCode.Substring(dealerCode.Length - 4) : dealerCode;
-                string? lastLedgerCode = await _context.LedgerMasters.Where(x => x.DealerCode == dealerCode).OrderByDescending(x => x.Id).Select(x => x.LedgerCode).FirstOrDefaultAsync();
-                int nextNumber = 1;
-                if (!string.IsNullOrWhiteSpace(lastLedgerCode))
+                string codePrefix = $"LED/{dealerSuffix}/";
+                var existingCodes = await _context.LedgerMasters
+                    .Where(x => x.LedgerCode != null && x.LedgerCode.StartsWith(codePrefix))
+                    .Select(x => x.LedgerCode)
+                    .ToListAsync();
+
+                int maxNumber = 0;
+                foreach (var ledgerCode in existingCodes)
                 {
-                    string[] parts = lastLedgerCode.Split('/');
-                    if (parts.Length == 3 && int.TryParse(parts[2], out int currentNumber))
+                    string[] parts = ledgerCode!.Split('/');
+                    if (parts.Length == 3
+                        && parts[0] == "LED"
+                        && parts[1] == dealerSuffix
+                        && int.TryParse(parts[2], out int currentNumber))
                     {
-                        nextNumber = currentNumber + 1;
+                        maxNumber = Math.Max(maxNumber, currentNumber);
                     }
                 }
 
-                return $"LED/{dealerSuffix}/{nextNumber}";
+                return $"{codePrefix}{maxNumber + 1}";
             }
             catch
             {

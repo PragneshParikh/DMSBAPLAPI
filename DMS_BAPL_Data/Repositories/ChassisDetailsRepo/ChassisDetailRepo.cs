@@ -135,71 +135,156 @@ namespace DMS_BAPL_Data.Repositories.ChassisDetailsRepo
 
         async Task<bool> IChassisDetailRepo.UpdateNewLedgerForChassis(int ledgerId, string dealerCode, string chassisNo, string userId)
         {
-            // 1. Added transaction handling inside a try-catch block
             using var transaction = await _context.Database.BeginTransactionAsync();
 
             try
             {
-                // Fetch the single chassis record
+                var normalizedChassisNo = (chassisNo ?? string.Empty).Trim().ToUpper();
                 var chassisDetail = await _context.ChassisDetails
-                    .Where(i => i.ChassisNo == chassisNo)
+                    .Where(i => i.ChassisNo.Trim().ToUpper() == normalizedChassisNo)
                     .FirstOrDefaultAsync();
 
-                var locationDetails = await _locationMasterService.GetDealerPrimaryLocationByAreaId(1, "S1", dealerCode);
-                var primaryLocation = locationDetails.FirstOrDefault();
+                var historicalSale = chassisDetail == null
+                    ? await _context.DmsVehicleSales
+                        .AsNoTracking()
+                        .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == normalizedChassisNo)
+                        .OrderByDescending(x => x.InvoiceDate)
+                        .ThenByDescending(x => x.Id)
+                        .FirstOrDefaultAsync()
+                    : null;
 
-                string locationCode = string.Empty;
-                if (primaryLocation != null)
+                if (chassisDetail == null && historicalSale == null)
                 {
-                    locationCode = ((dynamic)primaryLocation).Loccode;
-                }
-
-                // 2. Handle null protection to prevent NullReferenceException
-                if (chassisDetail == null)
-                {
+                    await transaction.RollbackAsync();
                     return false;
                 }
 
-                // 3. Map directly from the single object (No .Select() needed)
-                var historyRecord = new ChassisDetailsD2dhistory
+                var locationDetails = await _locationMasterService.GetDealerPrimaryLocationByAreaId(1, "S1", dealerCode);
+                var primaryLocation = locationDetails.FirstOrDefault();
+                var locationCode = primaryLocation == null
+                    ? null
+                    : ((dynamic)primaryLocation).Loccode as string;
+                if (string.IsNullOrWhiteSpace(locationCode))
                 {
-                    LedgerId = chassisDetail.LedgerId, // Using the parameter passed into the method
-                    ChassisNo = chassisDetail.ChassisNo,
-                    ItemCode = chassisDetail.ItemCode,
-                    ItemName = chassisDetail.ItemName,
-                    ItemColor = chassisDetail.ItemColor,
-                    DealerCode = chassisDetail.DealerId, // Fixed undefined variable
-                    LocationCode = chassisDetail.LocationCode,
-                    IssueingDealerCode = null,
-                    IssueingDealerLocation = null,
-                    SaleDate = Convert.ToDateTime(chassisDetail.SaleDate),
-                    TransDate = DateTime.Now,
-                    CreatedBy = userId,
-                    CreatedDate = DateTime.Now,
-                    UpdatedBy = chassisDetail.UpdatedBy,
-                    UpdatedDate = chassisDetail.UpdatedDate
-                };
+                    locationCode = await _context.LocationMasters
+                        .Where(x => x.Dealercode == dealerCode)
+                        .OrderBy(x => x.Lineno)
+                        .Select(x => x.Loccode)
+                        .FirstOrDefaultAsync();
+                }
 
-                // Update the existing chassis record's ledger here if needed!
+                if (string.IsNullOrWhiteSpace(locationCode))
+                    throw new InvalidOperationException($"No active location is configured for dealer {dealerCode}.");
+
+                if (chassisDetail?.LedgerId == ledgerId)
+                {
+                    await transaction.CommitAsync();
+                    return true;
+                }
+
+                var now = DateTime.Now;
+                if (chassisDetail == null)
+                {
+                    var modelName = historicalSale!.ItemModel ?? historicalSale.OEMModel ?? string.Empty;
+                    var item = await _context.ItemMasters
+                        .AsNoTracking()
+                        .Where(x => !string.IsNullOrWhiteSpace(modelName) &&
+                            (x.Itemname == modelName || x.Oemmodelname == modelName))
+                        .Select(x => new { x.Itemcode, x.Itemname, x.Colorcode })
+                        .FirstOrDefaultAsync();
+
+                    var chassisRegNo = await _context.JobCardServiceHistories
+                        .AsNoTracking()
+                        .Where(x => x.ChassisNo != null &&
+                            x.ChassisNo.Trim().ToUpper() == normalizedChassisNo &&
+                            !string.IsNullOrWhiteSpace(x.RegNo))
+                        .Select(x => x.RegNo)
+                        .FirstOrDefaultAsync();
+
+                    chassisDetail = new ChassisDetail
+                    {
+                        LedgerId = null,
+                        ChassisNo = historicalSale.ChassisNo!.Trim(),
+                        ItemCode = item?.Itemcode ?? string.Empty,
+                        ItemName = item?.Itemname ?? modelName,
+                        ItemColor = item?.Colorcode ?? historicalSale.ColorCode ?? string.Empty,
+                        DealerId = dealerCode,
+                        LocationCode = locationCode,
+                        SaleDate = historicalSale.InvoiceDate,
+                        CreatedBy = userId,
+                        CreatedDate = now,
+                        UpdatedBy = userId,
+                        UpdatedDate = now,
+                        RegNo = chassisRegNo
+                    };
+                    await _context.ChassisDetails.AddAsync(chassisDetail);
+                }
+
+                if (chassisDetail.LedgerId.HasValue)
+                {
+                    await _context.ChassisDetailsD2dhistories.AddAsync(new ChassisDetailsD2dhistory
+                    {
+                        LedgerId = chassisDetail.LedgerId,
+                        ChassisNo = chassisDetail.ChassisNo,
+                        ItemCode = chassisDetail.ItemCode,
+                        ItemName = chassisDetail.ItemName,
+                        ItemColor = chassisDetail.ItemColor,
+                        DealerCode = chassisDetail.DealerId,
+                        LocationCode = chassisDetail.LocationCode,
+                        IssueingDealerCode = null,
+                        IssueingDealerLocation = null,
+                        SaleDate = chassisDetail.SaleDate ?? now,
+                        TransDate = now,
+                        CreatedBy = userId,
+                        CreatedDate = now,
+                        UpdatedBy = chassisDetail.UpdatedBy,
+                        UpdatedDate = chassisDetail.UpdatedDate
+                    });
+                }
+                else if (historicalSale != null)
+                {
+                    var previousLedgerIds = string.IsNullOrWhiteSpace(historicalSale.CusMob)
+                        ? new List<int>()
+                        : await _context.LedgerMasters
+                            .AsNoTracking()
+                            .Where(x => x.MobileNumber == historicalSale.CusMob)
+                            .Select(x => x.Id)
+                            .Distinct()
+                            .Take(2)
+                            .ToListAsync();
+
+                    await _context.ChassisDetailsD2dhistories.AddAsync(new ChassisDetailsD2dhistory
+                    {
+                        LedgerId = previousLedgerIds.Count == 1 ? previousLedgerIds[0] : null,
+                        ChassisNo = chassisDetail.ChassisNo,
+                        ItemCode = chassisDetail.ItemCode,
+                        ItemName = chassisDetail.ItemName,
+                        ItemColor = chassisDetail.ItemColor,
+                        DealerCode = historicalSale.DealerCode ?? dealerCode,
+                        LocationCode = historicalSale.LocCode ?? locationCode,
+                        IssueingDealerCode = null,
+                        IssueingDealerLocation = null,
+                        SaleDate = historicalSale.InvoiceDate ?? now,
+                        TransDate = now,
+                        CreatedBy = userId,
+                        CreatedDate = now
+                    });
+                }
+
                 chassisDetail.LedgerId = ledgerId;
                 chassisDetail.DealerId = dealerCode;
                 chassisDetail.LocationCode = locationCode;
-                chassisDetail.SaleDate = DateTime.Now;
+                chassisDetail.UpdatedBy = userId;
+                chassisDetail.UpdatedDate = now;
 
-                // Add history and save changes
-                await _context.ChassisDetailsD2dhistories.AddAsync(historyRecord);
                 await _context.SaveChangesAsync();
-
-                // 4. Commit the transaction to finalize changes in the DB
                 await transaction.CommitAsync();
                 return true;
             }
-            catch (Exception ex)
+            catch
             {
-                // 5. Rollback if anything goes wrong
                 await transaction.RollbackAsync();
-                // Log your exception here (e.g., _logger.LogError(ex, "Error updating ledger"))
-                return false;
+                throw;
             }
         }
 

@@ -28,6 +28,7 @@ namespace DMS_BAPL_Utils.ViewModels
     }
     public class PartyDetailsViewModel
     {
+        public int? LedgerId { get; set; }
         public string PartyName { get; set; }
         public string PartyMobile { get; set; }
         public string PartyAltMobile { get; set; }

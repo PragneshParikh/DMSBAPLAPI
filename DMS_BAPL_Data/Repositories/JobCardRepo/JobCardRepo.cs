@@ -334,6 +334,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             on v.DealerId equals dealerLg.DealerCode into dealerLgGroup
                         from dealerLg in dealerLgGroup.DefaultIfEmpty()
 
+                        join currentCustomer in _context.LedgerMasters
+                            on v.LedgerId equals (int?)currentCustomer.Id into currentCustomerGroup
+                        from currentCustomer in currentCustomerGroup.DefaultIfEmpty()
+
                         join i in _context.ItemMasters
                             on v.ItemCode equals i.Itemcode into itemGroup
                         from i in itemGroup.DefaultIfEmpty()
@@ -365,9 +369,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             InvoiceNo = h.InvoiceNo,
                             ChassisNumber = v.ChassisNo,
 
-                            CustomerLedgerId = dealerLg != null ? dealerLg.Id : 0,
-                            CustomerName = dealerLg != null ? dealerLg.LedgerName : null,
-                            CustomerMobile = dealerLg != null ? dealerLg.MobileNumber : null,
+                            CustomerLedgerId = currentCustomer != null ? currentCustomer.Id : dealerLg != null ? dealerLg.Id : 0,
+                            CustomerName = currentCustomer != null ? currentCustomer.LedgerName : dealerLg != null ? dealerLg.LedgerName : null,
+                            CustomerMobile = currentCustomer != null ? currentCustomer.MobileNumber : dealerLg != null ? dealerLg.MobileNumber : null,
                             InwardType = h.InwardType,
                             VehiclePrevkms = existingjobCard != null ? existingjobCard.Vehiclekms : null,
 
@@ -597,6 +601,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 on (int?)vsh.LedgerId equals (int?)custLg.Id into custGroup
                             from custLg in custGroup.DefaultIfEmpty()
 
+                            join currentCustomer in _context.LedgerMasters
+                                on (v != null ? v.LedgerId : null) equals (int?)currentCustomer.Id into currentCustomerGroup
+                            from currentCustomer in currentCustomerGroup.DefaultIfEmpty()
+
                             let oemModelNameLower = i != null ? i.Oemmodelname.Trim().ToLower() : null
 
                             join o in _context.OemmodelMasters
@@ -636,9 +644,13 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 {
                                     InvoiceNo = lot != null ? lot.InvoiceNo : null,
                                     ChassisNumber = vsd.ChassisNo,
-                                    CustomerLedgerId = custLg != null ? custLg.Id : 0,
-                                    CustomerName = custLg != null ? custLg.LedgerName : vsh.CustomerName,
-                                    CustomerMobile = custLg != null ? custLg.MobileNumber : null,
+                                    CustomerLedgerId = currentCustomer != null ? currentCustomer.Id : custLg != null ? custLg.Id : 0,
+                                    CustomerName = currentCustomer != null ? currentCustomer.LedgerName : custLg != null ? custLg.LedgerName : vsh.CustomerName,
+                                    CustomerMobile = currentCustomer != null ? currentCustomer.MobileNumber : custLg != null ? custLg.MobileNumber : null,
+                                    CustomerAltMobile = currentCustomer != null ? currentCustomer.AlternateMobileNo : null,
+                                    CustomerEmail = currentCustomer != null ? currentCustomer.EMail : null,
+                                    Address1 = currentCustomer != null ? currentCustomer.Address : null,
+                                    Pin = currentCustomer != null ? currentCustomer.Pin : null,
                                     SaleDate = (DateTime?)vsh.SaleDate ?? (v != null ? v.SaleDate : null),
                                     ModelName = i != null ? i.Itemname : vsd.ModelName,
                                     RegisterNo = (vsd.RegNo != null && vsd.RegNo.Trim() != "")
@@ -679,7 +691,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         if (!isSuperAdmin)
                         {
                             dmsSalesQuery = dmsSalesQuery.Where(s =>
-                                s.DealerCode != null && s.DealerCode.Trim().ToUpper() == normalizedDealerCode);
+                                (s.DealerCode != null && s.DealerCode.Trim().ToUpper() == normalizedDealerCode) ||
+                                _context.ChassisDetails.Any(v =>
+                                    v.ChassisNo == s.ChassisNo!.Trim() &&
+                                    v.DealerId != null &&
+                                    v.DealerId.Trim().ToUpper() == normalizedDealerCode));
                         }
 
                     //var dmsSalesRows = await (
@@ -746,6 +762,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                             on s.ChassisNo!.Trim() equals v.ChassisNo into vGroup
                                         from v in vGroup.DefaultIfEmpty()
 
+                                        join currentCustomer in _context.LedgerMasters
+                                            on (v != null ? v.LedgerId : null) equals (int?)currentCustomer.Id into currentCustomerGroup
+                                        from currentCustomer in currentCustomerGroup.DefaultIfEmpty()
+
                                         let itemCode = v != null ? v.ItemCode : null
                                         join i in _context.ItemMasters
                                             on itemCode equals i.Itemcode into itemGroup
@@ -776,11 +796,12 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                         {
                                             InvoiceNo = s.InvoiceNo,
                                             ChassisNumber = s.ChassisNo!.Trim(),
-                                            CustomerLedgerId = 0,
-                                            CustomerName = s.SoldTo,
-                                            CustomerMobile = s.CusMob,
-                                            CustomerEmail = s.PartyEmail,
-                                            Address1 = s.Address1,
+                                            CustomerLedgerId = currentCustomer != null ? currentCustomer.Id : 0,
+                                            CustomerName = currentCustomer != null ? currentCustomer.LedgerName : s.SoldTo,
+                                            CustomerMobile = currentCustomer != null ? currentCustomer.MobileNumber : s.CusMob,
+                                            CustomerAltMobile = currentCustomer != null ? currentCustomer.AlternateMobileNo : null,
+                                            CustomerEmail = currentCustomer != null ? currentCustomer.EMail : s.PartyEmail,
+                                            Address1 = currentCustomer != null ? currentCustomer.Address : s.Address1,
                                             Address2 = s.Address2,
                                             City = s.City,
                                             State = s.State,
@@ -3240,43 +3261,33 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             };
         }
 
-        public async Task<InspectedChassisListVM> GetVehicleSalesChassisDropdown(string? dealerCode, string? searchText = null)
+        public async Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(string searchText, int pageIndex)
         {
-            if (dealerCode?.Trim().ToLower() == "null")
-            {
-                dealerCode = null;
-            }
-
-            bool isSuperAdmin = string.IsNullOrWhiteSpace(dealerCode);
-            var normalizedDealerCode = dealerCode?.Trim().ToUpper();
-            var normalizedSearch = searchText?.Trim().ToLower();
+            var normalizedSearch = searchText.Trim().ToLower();
 
             var query = _context.DmsVehicleSales
                 .AsNoTracking()
                 .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
 
-            if (!isSuperAdmin)
-            {
-                query = query.Where(x => x.DealerCode != null && x.DealerCode.Trim().ToUpper() == normalizedDealerCode);
-            }
-
             if (!string.IsNullOrWhiteSpace(normalizedSearch))
             {
-                query = query.Where(x =>
-                    x.ChassisNo!.ToLower().Contains(normalizedSearch) ||
-                    (x.InvoiceNo != null && x.InvoiceNo.ToLower().Contains(normalizedSearch)) ||
-                    (x.SoldTo != null && x.SoldTo.ToLower().Contains(normalizedSearch)));
+                query = query.Where(x => x.ChassisNo!.ToLower().Contains(normalizedSearch));
             }
 
+            const int pageSize = 100;
+            pageIndex = Math.Clamp(pageIndex, 0, 100000);
             var chassisList = await query
                 .Select(x => x.ChassisNo!.Trim())
                 .Distinct()
                 .OrderBy(x => x)
+                .Skip(Math.Max(pageIndex, 0) * pageSize)
+                .Take(pageSize + 1)
                 .ToListAsync();
 
-            return new InspectedChassisListVM
+            return new VehicleSalesChassisSearchVM
             {
-                ChassisNo = chassisList
+                ChassisNo = chassisList.Take(pageSize).ToList(),
+                HasMore = chassisList.Count > pageSize
             };
         }
         //public async Task<List<JobCardlistDetailsViewModel>> GetJobCardListRepairBill(JobCardSearchVM search)

@@ -67,6 +67,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                     },
                     PartyDetails = new PartyDetailsViewModel
                     {
+                        LedgerId = ld != null ? ld.Id : null,
                         PartyName = ld != null ? ld.LedgerName : string.Empty,
                         PartyMobile = ld != null ? ld.MobileNumber : string.Empty,
                         PartyAltMobile = ld != null ? ld.AlternateMobileNo : string.Empty,
