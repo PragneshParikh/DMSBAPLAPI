@@ -3261,13 +3261,37 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             };
         }
 
-        public async Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(string searchText, int pageIndex)
+        public async Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(
+            string searchText,
+            int pageIndex,
+            IReadOnlyCollection<string>? dealerCodes)
         {
             var normalizedSearch = searchText.Trim().ToLower();
 
             var query = _context.DmsVehicleSales
                 .AsNoTracking()
                 .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
+
+            if (dealerCodes != null)
+            {
+                var normalizedDealerCodes = dealerCodes
+                    .Where(code => !string.IsNullOrWhiteSpace(code))
+                    .Select(code => code.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+                if (normalizedDealerCodes.Length == 0)
+                {
+                    return new VehicleSalesChassisSearchVM
+                    {
+                        ChassisNo = new List<string>(),
+                        HasMore = false
+                    };
+                }
+
+                query = query.Where(x =>
+                    x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+            }
 
             if (!string.IsNullOrWhiteSpace(normalizedSearch))
             {
