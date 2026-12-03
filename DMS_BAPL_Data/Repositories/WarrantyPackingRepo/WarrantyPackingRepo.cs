@@ -240,6 +240,12 @@ namespace DMS_BAPL_Data.Repositories.WarrantyPackingRepo
             if (!filter.IncludeInactive)
                 query = query.Where(x => x.IsActive);
 
+            if (filter.OnlyPendingDispatch)
+            {
+                query = query.Where(x => !_context.WarrantyDispatchDetails
+                    .Any(d => d.WarrantyPackingSlipHeaderId == x.Id));
+            }
+
             if (!string.IsNullOrWhiteSpace(filter.DealerCode))
                 query = query.Where(x => x.DealerCode == filter.DealerCode);
 
@@ -265,6 +271,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyPackingRepo
                 .Select(x => new WarrantyPackingSlipListViewModel
                 {
                     Id = x.Id,
+                    DealerCode = x.DealerCode,
                     SlipPrefix = x.SlipPrefix,
                     SlipNo = x.SlipNo,
                     SlipDate = x.SlipDate,
@@ -710,34 +717,94 @@ namespace DMS_BAPL_Data.Repositories.WarrantyPackingRepo
             return $"BT/{fy}/{seq}";
         }
 
+        //public async Task<object> SearchWarrantyDispatch(WarrantyDispatchSearchViewModel filter)
+        //{
+        //    var query = _context.WarrantyDispatchHeaders
+        //        .Include(x => x.WarrantyDispatchDetails)
+        //        .AsQueryable();
+
+        //    if (!string.IsNullOrWhiteSpace(filter.DealerCode))
+        //        query = query.Where(x => x.DealerCode == filter.DealerCode);
+
+        //    if (filter.DateFrom.HasValue)
+        //        query = query.Where(x => x.DocDate >= filter.DateFrom.Value);
+
+        //    if (filter.DateTo.HasValue)
+        //        query = query.Where(x => x.DocDate <= filter.DateTo.Value);
+
+        //    if (!string.IsNullOrWhiteSpace(filter.SlipNo))
+        //        query = query.Where(x => (x.SlipPrefix + x.DispNo).Contains(filter.SlipNo));
+
+        //    var totalCount = await query.CountAsync();
+
+        //    var items = await query
+        //        .OrderByDescending(x => x.DocDate)
+        //        .ThenByDescending(x => x.Id)
+        //        .Skip((filter.PageNumber - 1) * filter.PageSize)
+        //        .Take(filter.PageSize)
+        //        .Select(x => new
+        //        {
+        //            id = x.Id,
+        //            slipPrefix = x.SlipPrefix,
+        //            dispNo = x.DispNo,
+        //            docDate = x.DocDate,
+        //            dispatchedThrough = x.DispatchedThrough,
+        //            contactPerson = x.ContactPerson,
+        //            mobileNumber = x.MobileNumber,
+        //            docNo = x.DocNo
+        //        })
+        //        .ToListAsync();
+
+        //    return new
+        //    {
+        //        items = items,
+        //        totalCount = totalCount
+        //    };
+        //}
+
         public async Task<object> SearchWarrantyDispatch(WarrantyDispatchSearchViewModel filter)
         {
             var query = _context.WarrantyDispatchHeaders
-                .Include(x => x.WarrantyDispatchDetails)
+                .AsNoTracking()
                 .AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(filter.DealerCode))
                 query = query.Where(x => x.DealerCode == filter.DealerCode);
 
             if (filter.DateFrom.HasValue)
-                query = query.Where(x => x.DocDate >= filter.DateFrom.Value);
+            {
+                var fromDate = filter.DateFrom.Value.Date;
+                query = query.Where(x => x.DocDate.HasValue && x.DocDate.Value >= fromDate);
+            }
 
             if (filter.DateTo.HasValue)
-                query = query.Where(x => x.DocDate <= filter.DateTo.Value);
+            {
+                var nextDay = filter.DateTo.Value.Date.AddDays(1);
+                query = query.Where(x => x.DocDate.HasValue && x.DocDate.Value < nextDay);
+            }
 
             if (!string.IsNullOrWhiteSpace(filter.SlipNo))
-                query = query.Where(x => (x.SlipPrefix + x.DispNo).Contains(filter.SlipNo));
+            {
+                var slip = filter.SlipNo.Trim();
+                query = query.Where(x =>
+                    ((x.SlipPrefix ?? "") + (x.DispNo != null ? x.DispNo.ToString() : "")).Contains(slip) ||
+                    (x.DocNo != null && x.DocNo.Contains(slip)));
+            }
+
+            var pageNumber = filter.PageNumber < 1 ? 1 : filter.PageNumber;
+            var pageSize = filter.PageSize < 1 ? 100 : filter.PageSize;
 
             var totalCount = await query.CountAsync();
 
             var items = await query
                 .OrderByDescending(x => x.DocDate)
                 .ThenByDescending(x => x.Id)
-                .Skip((filter.PageNumber - 1) * filter.PageSize)
-                .Take(filter.PageSize)
+                .Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize)
                 .Select(x => new
                 {
                     id = x.Id,
+                    dealerCode = x.DealerCode,
                     slipPrefix = x.SlipPrefix,
                     dispNo = x.DispNo,
                     docDate = x.DocDate,
@@ -750,23 +817,71 @@ namespace DMS_BAPL_Data.Repositories.WarrantyPackingRepo
 
             return new
             {
-                items = items,
-                totalCount = totalCount
+                items,
+                totalCount
             };
         }
 
+        //public async Task<object> GetWarrantyDispatchById(int id)
+        //{
+        //    var dispatch = await _context.WarrantyDispatchHeaders
+        //        .Include(x => x.WarrantyDispatchDetails)
+        //        .FirstOrDefaultAsync(x => x.Id == id);
+
+        //    if (dispatch == null)
+        //        return null;
+
+        //    return new
+        //    {
+        //        data = dispatch
+        //    };
+        //}
         public async Task<object> GetWarrantyDispatchById(int id)
         {
             var dispatch = await _context.WarrantyDispatchHeaders
+                .AsNoTracking()
                 .Include(x => x.WarrantyDispatchDetails)
                 .FirstOrDefaultAsync(x => x.Id == id);
 
             if (dispatch == null)
                 return null;
 
+            var slipIds = dispatch.WarrantyDispatchDetails
+                .Select(d => d.WarrantyPackingSlipHeaderId)
+                .ToList();
+
+            var slips = await _context.WarrantyPackingSlips
+                .AsNoTracking()
+                .Include(s => s.WarrantyInvoiceHeader)
+                .Where(s => slipIds.Contains(s.Id))
+                .Select(s => new
+                {
+                    id = s.Id,
+                    dealerCode = s.DealerCode,
+                    slipPrefix = s.SlipPrefix,
+                    slipNo = s.SlipNo,
+                    slipDate = s.SlipDate,
+                    invoiceNo = s.WarrantyInvoiceHeader.InvoiceNo,
+                    invoiceDate = s.WarrantyInvoiceHeader.InvoiceDate
+                })
+                .ToListAsync();
+
             return new
             {
-                data = dispatch
+                data = new
+                {
+                    id = dispatch.Id,
+                    dealerCode = dispatch.DealerCode,
+                    slipPrefix = dispatch.SlipPrefix,
+                    dispNo = dispatch.DispNo,
+                    docDate = dispatch.DocDate,
+                    dispatchedThrough = dispatch.DispatchedThrough,
+                    contactPerson = dispatch.ContactPerson,
+                    mobileNumber = dispatch.MobileNumber,
+                    courierCharges = dispatch.CourierCharges,
+                    docNo = dispatch.DocNo,
+                    slips = slips
+                }
             };
         }
 

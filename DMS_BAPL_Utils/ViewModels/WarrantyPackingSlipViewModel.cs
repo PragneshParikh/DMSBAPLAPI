@@ -58,6 +58,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public bool IncludeInactive { get; set; } = false;
         public int PageNumber { get; set; } = 1;
         public int PageSize { get; set; } = 10;
+        public bool OnlyPendingDispatch { get; set; } = false;
     }
 
     public class WarrantyPackingSlipListViewModel
@@ -73,6 +74,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public int TotalBoxes { get; set; }
         public decimal TotalQty { get; set; }
         public bool IsActive { get; set; }
+        public string? DealerCode { get; set; }
     }
 
     public class WarrantyPackingSlipSearchResultViewModel
