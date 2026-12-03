@@ -144,6 +144,46 @@ namespace DMS_BAPL_Api.Controllers
                 return StatusCode(500, "An error occurred while fetching inspected chassis.");
             }
         }
+
+        [HttpGet("SearchVehicleSalesChassis")]
+        [ProducesResponseType(typeof(VehicleSalesChassisSearchVM), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<IActionResult> SearchVehicleSalesChassis(
+            [FromQuery] string searchText,
+            [FromQuery] int pageIndex = 0)
+        {
+            try
+            {
+                string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+                if (string.IsNullOrEmpty(userId))
+                    return Unauthorized("User not authorized");
+
+                if (string.IsNullOrWhiteSpace(searchText) || searchText.Trim().Length < 2)
+                    return BadRequest("Enter at least two characters to search chassis numbers.");
+
+                var dealerCodes = GetUserInfoFromToken.GetUserGroup(HttpContext)
+                    ? null
+                    : GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                if (dealerCodes is { Count: 0 })
+                    return Forbid();
+
+                var result = await _jobCardRepo.SearchVehicleSalesChassis(
+                    searchText.Trim(),
+                    Math.Max(pageIndex, 0),
+                    dealerCodes);
+
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error in SearchVehicleSalesChassis");
+                return StatusCode(500, "An error occurred while searching vehicle-sale chassis numbers.");
+            }
+        }
+
         [HttpGet("GetJobSource")]
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]

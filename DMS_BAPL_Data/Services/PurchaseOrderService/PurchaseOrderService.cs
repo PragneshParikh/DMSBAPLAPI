@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using static System.Runtime.InteropServices.JavaScript.JSType;
 
@@ -431,23 +432,102 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         // Per decision: this PO -> ERP Sales Order sync (BAPLSOHeader) does NOT
         // need its own persistence for regular POs — the ERP PO No/Date is
         // returned to the caller in this response only, and not saved anywhere.
+        // 02.12.2026 - Submit To ERP:
+        //  * a PO already submitted (Status = 1) is NOT sent again (it was being sent twice: the page never knew it succeeded)
+        //  * a second click while the first is still running is refused
+        //  * on success the PO is marked submitted HERE, with the ERP SO no - the page no longer has to make a second call
+        //  * the reply has plain fields: succeed / soId / message (the page read ERP field names that were never returned)
+        private static readonly ConcurrentDictionary<string, byte> ErpInFlight = new(StringComparer.OrdinalIgnoreCase);
+
         public async Task<object> ConvertPOToERPJsonAsync(object erpObject)
         {
+            var (poNo, consignee) = TryGetSoHeader(erpObject);
+            if (!string.IsNullOrWhiteSpace(poNo))
+            {
+                var state = await _repo.GetSubmitStateAsync(poNo);
+                if (state.Submitted)
+                    return new { succeed = false, alreadySubmitted = true, soId = state.ReferenceNo,
+                                 message = $"PO {poNo} is already submitted to ERP" + (string.IsNullOrWhiteSpace(state.ReferenceNo) ? "." : $" (SO {state.ReferenceNo}).") };
+                if (!ErpInFlight.TryAdd(poNo, 0))
+                    return new { succeed = false, inProgress = true, soId = (string?)null,
+                                 message = $"PO {poNo} is already being submitted - please wait." };
+            }
+
             try
             {
                 var (rawResponse, erpPoNo, erpPoDate) = await SendToERP(erpObject);
+                var (ok, soId, erpMessage) = ParseErpReply(rawResponse);
+
+                if (ok && !string.IsNullOrWhiteSpace(poNo))
+                {
+                    await _repo.UpdatePOStatusAsync(new UpdatePOStatusViewModel
+                    {
+                        PONumber = poNo,
+                        Status = true,
+                        SaleOrderNo = soId ?? "",
+                        ConsigneeCode = consignee ?? ""
+                    });
+                }
 
                 return new
                 {
+                    succeed = ok,
+                    soId,
+                    message = ok ? (string.IsNullOrWhiteSpace(soId) ? "Submitted to ERP." : $"Submitted to ERP - SO {soId}.")
+                                 : (string.IsNullOrWhiteSpace(erpMessage) ? "ERP did not accept the PO." : erpMessage),
                     raw = rawResponse,
                     erpPoNo,
                     erpPoDate
                 };
             }
-            catch (Exception)
+            finally
             {
-                throw;
+                if (!string.IsNullOrWhiteSpace(poNo)) ErpInFlight.TryRemove(poNo, out _);
             }
+        }
+
+        /// <summary>soHeader.RefNo (= PO number) and soHeader.ConsigneeCode from the page's payload</summary>
+        private static (string? PoNo, string? Consignee) TryGetSoHeader(object erpObject)
+        {
+            try
+            {
+                if (erpObject is JsonElement root && root.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var p in root.EnumerateObject())
+                    {
+                        if (!p.Name.Equals("soHeader", StringComparison.OrdinalIgnoreCase) || p.Value.ValueKind != JsonValueKind.Object) continue;
+                        string? Get(string name) => p.Value.EnumerateObject()
+                            .Where(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && x.Value.ValueKind == JsonValueKind.String)
+                            .Select(x => x.Value.GetString()).FirstOrDefault();
+                        return (Get("RefNo")?.Trim(), Get("ConsigneeCode")?.Trim());
+                    }
+                }
+            }
+            catch { }
+            return (null, null);
+        }
+
+        /// <summary>ERP reply: { "Succeed": true, "ReturnValue": { "SOId": "..." }, "ConfirmMessage"/"Message": "..." } (any case)</summary>
+        private static (bool Ok, string? SoId, string? Message) ParseErpReply(string raw)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) return (false, null, raw);
+                JsonElement? Prop(JsonElement e, string name)
+                {
+                    foreach (var p in e.EnumerateObject()) if (p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return p.Value;
+                    return null;
+                }
+                var ok = Prop(root, "Succeed") is JsonElement s && (s.ValueKind == JsonValueKind.True || (s.ValueKind == JsonValueKind.String && bool.TryParse(s.GetString(), out var b) && b));
+                string? soId = null;
+                if (Prop(root, "ReturnValue") is JsonElement rv && rv.ValueKind == JsonValueKind.Object && Prop(rv, "SOId") is JsonElement so)
+                    soId = so.ValueKind == JsonValueKind.String ? so.GetString() : so.ToString();
+                var msg = (Prop(root, "ConfirmMessage") ?? Prop(root, "Message") ?? Prop(root, "ErrorMessage")) is JsonElement m && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+                return (ok, soId, msg);
+            }
+            catch (JsonException) { return (false, null, raw); }
         }
 
         // [FromBody] object binds via System.Text.Json in this project, so at
@@ -706,9 +786,11 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         // actually be pulled from APITracking (endpoint =
         // 'PurchaseOrder/SendToERP') - this call previously logged nothing
         // at all, so there was no way to check what the ERP had returned.
+        private static readonly HttpClient ErpHttp = new() { Timeout = TimeSpan.FromSeconds(120) };
+
         private async Task<(string RawResponse, string? ErpPoNo, DateTime? ErpPoDate)> SendToERP(object erpObject)
         {
-            using var client = new HttpClient();
+            var client = ErpHttp;   // 02.12.2026 - one shared HttpClient (a new one per call is slow and leaks sockets)
 
             var json = JsonSerializer.Serialize(erpObject);
 

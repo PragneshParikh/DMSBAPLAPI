@@ -10,6 +10,9 @@ namespace DMS_BAPL_Data.Services.RepoBillingService
 {
     public interface IRepoBillingService
     {
-        Task<JsonResult> GetRepoBillingByChassis(string chassis, string regNo);
+        Task<JsonResult> GetRepoBillingByChassis(
+            string chassis,
+            string regNo,
+            IReadOnlyCollection<string>? dealerCodes);
     }
 }

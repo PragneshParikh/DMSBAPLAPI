@@ -33,6 +33,8 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
         Task DeleteTaxesByPOAsync(string poNumber);
         Task DeleteDetailsByPOAsync(string poNumber);
         Task<bool> UpdatePOStatusAsync(UpdatePOStatusViewModel updatePOStatusViewModel);
+        /// <summary>02.12.2026 - is the PO already submitted to ERP (Status = 1)? and its ERP SO no</summary>
+        Task<(bool Exists, bool Submitted, string? ReferenceNo)> GetSubmitStateAsync(string poNumber);
         Task<object> GetOrderDetailsByItemCode(string itemCode, string dealerCode);
 
         Task<TaxCodeMaster> GetTaxMasterAsync(string taxCode, DateTime effectiveAsOf);

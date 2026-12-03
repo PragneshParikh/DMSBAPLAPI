@@ -5190,6 +5190,7 @@ public partial class BapldmsvadContext : DbContext
     public virtual DbSet<DmsMaterialTransferItem> DmsMaterialTransferItems { get; set; }
     public virtual DbSet<DmsMaterialTransferLabor> DmsMaterialTransferLabors { get; set; }
     public virtual DbSet<DmsVehicleWarranty> DmsVehicleWarranties { get; set; }
+    public virtual DbSet<NewVehicleWarrantyOverride> NewVehicleWarrantyOverrides { get; set; }
     public virtual DbSet<DmsZeroHoursJobData> DmsZeroHoursJobData { get; set; }
     public virtual DbSet<NewZeroHoursJobHeader> NewZeroHoursJobHeaders { get; set; }
     public virtual DbSet<NewZeroHoursJobDetail> NewZeroHoursJobDetails { get; set; }
@@ -10107,6 +10108,32 @@ public partial class BapldmsvadContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.ToTable("DMS_VehicleWarranty");
+        });
+
+        modelBuilder.Entity<NewVehicleWarrantyOverride>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.ToTable("NewVehicleWarrantyOverride");
+            entity.HasIndex(e => e.ChassisNo).IsUnique();
+            entity.Property(e => e.ChassisNo).HasMaxLength(50).IsRequired();
+            entity.Property(e => e.DealerCode).HasMaxLength(30);
+            entity.Property(e => e.DealerName).HasMaxLength(200);
+            entity.Property(e => e.City).HasMaxLength(100);
+            entity.Property(e => e.State).HasMaxLength(100);
+            entity.Property(e => e.ItemCode).HasMaxLength(100);
+            entity.Property(e => e.DisplayName).HasMaxLength(200);
+            entity.Property(e => e.ModelName).HasMaxLength(200);
+            entity.Property(e => e.CustomerName).HasMaxLength(200);
+            entity.Property(e => e.CustomerMobileNo).HasMaxLength(30);
+            entity.Property(e => e.DateOfSale).HasColumnType("date");
+            entity.Property(e => e.VehicleType).HasMaxLength(30);
+            entity.Property(e => e.VehicleExtendedWarrantyName).HasMaxLength(200);
+            entity.Property(e => e.VehicleExtendedWarrantyOdo).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.CurrentWarrantyStatusAsPerDate).HasMaxLength(50);
+            entity.Property(e => e.CurrentWarrantyStatusAsPerOdo).HasMaxLength(50);
+            entity.Property(e => e.FinalWarrantyStatus).HasMaxLength(50);
+            entity.Property(e => e.CreatedBy).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.UpdatedBy).HasMaxLength(100);
         });
 
         modelBuilder.Entity<DmsZeroHoursJobData>(entity =>
