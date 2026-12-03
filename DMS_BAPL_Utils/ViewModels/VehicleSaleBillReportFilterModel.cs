@@ -26,5 +26,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public int? BillType { get; set; }
         public string? ChassisNo { get; set; }
         public string? SaleBillNo { get; set; }
+        /// <summary>03.12.2026 financier name (Ledger Master) - the report's Financier filter</summary>
+        public string? Financier { get; set; }
     }
 }

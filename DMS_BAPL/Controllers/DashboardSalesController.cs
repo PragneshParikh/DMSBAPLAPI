@@ -5,7 +5,7 @@
 //   GET api/dashboard-sales/monthly?source=&year=           units per month Jan-Dec for year and year-1
 //   GET api/dashboard-sales/by-model?source=&fromDate=&toDate=&top=
 //   GET api/dashboard-sales/top-dealers?source=&fromDate=&toDate=&top=
-//   GET api/dashboard-sales/vehicle-type?source=&fromDate=&toDate=     B2B / B2C units
+//   GET api/dashboard-sales/vehicle-type?source=&fromDate=&toDate=     current: B2B / B2C units; historical: Sale Type split
 //   GET api/dashboard-sales/historical-count?fromDate=&toDate=
 // Dealer scope: Admin / SuperAdmin all dealers; a dealer / BG employee only its own (mapped) dealers (from the token).
 using System.Data;
@@ -248,15 +248,17 @@ namespace DMS_BAPL_Api.Controllers
                 var (from, toExcl) = Range(fromDate, toDate);
                 var dealers = DealerScope();
                 int b2b = 0, b2c = 0;
+                var groups = new List<object>();
 
                 if (IsHistorical(source))
                 {
+                    // 03.12.2026 historical sales carry no B2B / B2C - show their Sale Type split (Cash / Credit / ...) instead
                     var (where, ps) = HistWhere(dealers, from, toExcl);
                     var rows = await HistQuery(
-                        "SELECT SUM(CASE WHEN NULLIF(NULLIF(LTRIM(RTRIM([InstitutionalName])), ''), 'NULL') IS NOT NULL " +
-                        "              OR NULLIF(NULLIF(LTRIM(RTRIM([SegmentName])), ''), 'NULL') IS NOT NULL THEN 1 ELSE 0 END), COUNT(*) " +
-                        $"FROM {HistTable} {where};", ps, ct);
-                    if (rows.Count > 0) { b2b = Convert.ToInt32(rows[0][0] ?? 0); b2c = Convert.ToInt32(rows[0][1] ?? 0) - b2b; }
+                        "SELECT ISNULL(NULLIF(NULLIF(LTRIM(RTRIM([SaleType])), ''), 'NULL'), 'Not specified') AS T, COUNT(*) " +
+                        $"FROM {HistTable} {where} GROUP BY ISNULL(NULLIF(NULLIF(LTRIM(RTRIM([SaleType])), ''), 'NULL'), 'Not specified') ORDER BY COUNT(*) DESC;", ps, ct);
+                    foreach (var r in rows)
+                        groups.Add(new { label = Convert.ToString(r[0]) ?? "Not specified", units = Convert.ToInt32(r[1] ?? 0) });
                 }
                 else if (dealers == null || dealers.Count > 0)
                 {
@@ -268,9 +270,11 @@ namespace DMS_BAPL_Api.Controllers
                         .ToListAsync(ct);
                     b2b = rows.Where(r => r.IsB2b).Sum(r => r.Units);
                     b2c = rows.Where(r => !r.IsB2b).Sum(r => r.Units);
+                    groups.Add(new { label = "B2B", units = b2b });
+                    groups.Add(new { label = "B2C", units = b2c });
                 }
 
-                return Ok(new { source = IsHistorical(source) ? "historical" : "current", b2b, b2c });
+                return Ok(new { source = IsHistorical(source) ? "historical" : "current", b2b, b2c, groups });
             }
             catch (Exception ex) { return Fail(ex, "vehicle-type"); }
         }

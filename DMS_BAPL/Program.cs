@@ -57,6 +57,9 @@ builder.Services.Configure<FormOptions>(options =>
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
     serverOptions.Limits.MaxRequestBodySize = 268435456; // 256 MB
+    // 03.12.2026 BG employees mapped to hundreds of dealers send long dealer lists in report URLs
+    serverOptions.Limits.MaxRequestLineSize = 65536;
+    serverOptions.Limits.MaxRequestHeadersTotalSize = 65536;
     serverOptions.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(5);
     serverOptions.Limits.RequestHeadersTimeout = TimeSpan.FromMinutes(2);
 });
@@ -224,4 +227,4 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-app.Run();
+app.Run();
