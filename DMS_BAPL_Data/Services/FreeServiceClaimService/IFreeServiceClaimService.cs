@@ -22,5 +22,7 @@ namespace DMS_BAPL_Data.Services.FreeServiceClaimService
         Task<IEnumerable<object>> GetPendingApprovalClaims(string? dealerCode, DateTime? fromDate, DateTime? toDate, bool includeProcessed);
         Task<bool> ApproveRejectClaimDetails(List<ApproveRejectDetailViewModel> items, string userId);
         Task<string> GenerateInvoice(int id, string userId);
+        Task<object> GetSavedClaimReport(string? dealerCode,string? locationCode,string? claimNo, string? chassisNo, string? status,DateTime? fromDate, DateTime? toDate, int pageIndex,int pageSize);
+        Task<byte[]> ExportSavedClaimReport(string? dealerCode, string? locationCode, string? claimNo, string? chassisNo,string? status,DateTime? fromDate, DateTime? toDate);
     }
 }

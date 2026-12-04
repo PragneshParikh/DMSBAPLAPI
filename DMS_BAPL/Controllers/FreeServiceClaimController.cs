@@ -63,9 +63,14 @@ namespace DMS_BAPL_Api.Controllers
 
                 return Ok(freeClaims);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                throw;
+                // throw;
+                return StatusCode(500, new
+                {
+                    message = ex.Message,
+                    inner = ex.InnerException?.Message
+                });
             }
         }
 
@@ -234,6 +239,63 @@ namespace DMS_BAPL_Api.Controllers
             catch (Exception ex) { return BadRequest(ex.Message); }
         }
 
+        [HttpGet("GetSavedClaimReport")]
+        public async Task<ActionResult> GetSavedClaimReport(
+        [FromQuery] string? dealerCode,
+        [FromQuery] string? locationCode,
+        [FromQuery] string? claimNo,
+        [FromQuery] string? chassisNo,
+        [FromQuery] string? status,
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int pageIndex = 1,
+        [FromQuery] int pageSize = 25)
+        {
+            try
+            {
+                string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+                if (string.IsNullOrEmpty(userId))
+                    return Unauthorized("User not authorized");
 
+                var result = await _freeServiceClaimService.GetSavedClaimReport(dealerCode, locationCode, claimNo, chassisNo, status, fromDate, toDate, pageIndex, pageSize);
+
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
+        [HttpGet("ExportSavedClaimReport")]
+        public async Task<ActionResult> ExportSavedClaimReport(
+    [FromQuery] string? dealerCode,
+    [FromQuery] string? locationCode,
+    [FromQuery] string? claimNo,
+    [FromQuery] string? chassisNo,
+    [FromQuery] string? status,
+    [FromQuery] DateTime? fromDate,
+    [FromQuery] DateTime? toDate)
+        {
+            try
+            {
+                string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+                if (string.IsNullOrEmpty(userId))
+                    return Unauthorized("User not authorized");
+
+                var bytes = await _freeServiceClaimService.ExportSavedClaimReport(
+                    dealerCode, locationCode, claimNo, chassisNo, status, fromDate, toDate);
+
+                return File(
+                    bytes,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    $"NewFreeServiceClaimReport_{DateTime.Now:yyyy-MM-dd}.xlsx"
+                );
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
     }
 }
