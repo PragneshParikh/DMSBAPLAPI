@@ -220,56 +220,48 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                         userId, roleIds.Count, string.Join(",", roleIds), roleRights.Count);
                 }
 
+                MenuMasterViewModel? BuildMenu(MenuMaster menu)
+                {
+                    var children = menus
+                        .Where(x => x.ParentMenuId == menu.Id)
+                        .OrderBy(x => x.SerialNo)
+                        .Select(BuildMenu)
+                        .Where(x => x != null)
+                        .Cast<MenuMasterViewModel>()
+                        .ToList();
+
+                    if (children.Count > 0)
+                    {
+                        return new MenuMasterViewModel
+                        {
+                            id = menu.Id,
+                            label = menu.MenuName,
+                            icon = "ri-dashboard-2-line",
+                            isCollapsed = true,
+                            subItems = children
+                        };
+                    }
+
+                    if (!allowedSubMenuIds.Contains(menu.Id))
+                        return null;
+
+                    return new MenuMasterViewModel
+                    {
+                        id = menu.Id,
+                        label = menu.MenuName,
+                        link = menu.PathName ?? string.Empty,
+                        parentId = menu.ParentMenuId,
+                        module = menu.ModuleName ?? string.Empty
+                    };
+                }
+
                 var parentMenus = menus
                     .Where(x => x.ParentMenuId == null)
                     .OrderBy(x => x.MenuName)
                     .ThenBy(x => x.SerialNo)
-                    .Select(menu =>
-                    {
-                        var children = menus
-                        .Where(x => x.ParentMenuId == menu.Id
-                        && allowedSubMenuIds.Contains(x.Id))
-                        .OrderBy(x => x.SerialNo)
-                        .Select(child => new MenuMasterViewModel
-                        {
-                            id = child.Id,
-                            label = child.MenuName,
-                            link = child.PathName,
-                            parentId = child.ParentMenuId,
-                            module = child.ModuleName
-                        })
-                        .ToList();
-
-                        var hasChildren = children.Any();
-
-                        var hasAccess = allowedSubMenuIds.Contains(menu.Id);
-
-                        if (hasChildren)
-                        {
-                            return new MenuMasterViewModel
-                            {
-                                id = menu.Id,
-                                label = menu.MenuName,
-                                icon = "ri-dashboard-2-line",
-                                isCollapsed = true,
-                                subItems = children
-                            };
-                        }
-
-                        if (hasAccess)
-                        {
-                            return new MenuMasterViewModel
-                            {
-                                id = menu.Id,
-                                label = menu.MenuName,
-                                link = menu.PathName,
-                                icon = "ri-dashboard-2-line"
-                            };
-                        }
-
-                        return null;
-                    })
+                    .Select(menu => BuildMenu(menu))
                     .Where(x => x != null)
+                    .Cast<MenuMasterViewModel>()
                     .ToList();
 
                 var result = new List<MenuMasterViewModel>

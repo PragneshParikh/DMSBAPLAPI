@@ -17,6 +17,10 @@ namespace DMS_BAPL_Utils.ViewModels
 
         public string? BookingId { get; set; }
 
+        public int? LeadId { get; set; }
+
+        public string? LeadEmail { get; set; }
+
         public string? PartyName { get; set; }
 
         public string? Financier { get; set; }

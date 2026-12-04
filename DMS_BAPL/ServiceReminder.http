@@ -1,0 +1,34 @@
+@baseUrl = https://localhost:7203
+@token = replace-with-a-valid-access-token
+
+### Old service reminders
+GET {{baseUrl}}/api/service-reminders/old?fromDate=2026-01-01&toDate=2026-12-31&page=1&pageSize=50
+Authorization: Bearer {{token}}
+
+### Search chassis suggestions in the legacy reminder archive
+GET {{baseUrl}}/api/service-reminders/old/chassis?term=ABC
+Authorization: Bearer {{token}}
+
+### Filter old service reminders by chassis and due-date range
+GET {{baseUrl}}/api/service-reminders/old?fromDate=2026-01-01&toDate=2026-12-31&chassisNo=ABC123&page=1&pageSize=50
+Authorization: Bearer {{token}}
+
+### Current DMS reminders and legacy carry-forward
+GET {{baseUrl}}/api/service-reminders/new?fromDate=2026-12-01&toDate=2027-12-31&page=1&pageSize=50
+Authorization: Bearer {{token}}
+
+### Dealer filter options (Admin / SuperAdmin)
+GET {{baseUrl}}/api/service-reminders/dealers
+Authorization: Bearer {{token}}
+
+### Legacy workbook import (Admin / SuperAdmin; select a local .xlsx file in the REST client)
+POST {{baseUrl}}/api/service-reminders/legacy/import
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=ServiceReminderBoundary
+
+--ServiceReminderBoundary
+Content-Disposition: form-data; name="file"; filename="legacy-service-reminders.xlsx"
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+
+< ./legacy-service-reminders.xlsx
+--ServiceReminderBoundary--

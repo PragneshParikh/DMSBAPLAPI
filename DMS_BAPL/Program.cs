@@ -22,6 +22,7 @@ using System.Text;
 using Microsoft.AspNetCore.Http.Features;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddMemoryCache();
 
 builder.Services.AddCors(options =>
 {
