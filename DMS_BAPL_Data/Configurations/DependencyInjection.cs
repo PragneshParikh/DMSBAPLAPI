@@ -137,6 +137,7 @@ using DMS_BAPL_Data.Services.RepoBillingService;
 using DMS_BAPL_Data.Services.ReportService;
 using DMS_BAPL_Data.Services.RoleService;
 using DMS_BAPL_Data.Services.RoleWiseMenuRightService;
+using DMS_BAPL_Data.Services.ServiceReminder;
 using DMS_BAPL_Data.Services.StateService;
 using DMS_BAPL_Data.Services.TaxCodeMasterService;
 using DMS_BAPL_Data.Services.TaxServices;
@@ -335,6 +336,7 @@ namespace DMS_BAPL_Data.Configurations
             services.AddScoped<IWarrantyOrderService, WarrantyOrderService>();
             services.AddScoped<IDispatchMasterService, DispatchMasterService>();
             services.AddScoped<IErpIntegrationService, ErpIntegrationService>();
+            services.AddScoped<IServiceReminderService, ServiceReminderService>();
 
 
 

@@ -3264,54 +3264,110 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         public async Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(
             string searchText,
             int pageIndex,
-            IReadOnlyCollection<string>? dealerCodes)
+            IReadOnlyCollection<string>? dealerCodes,
+            bool searchRegistrationNo = false)
         {
-            var normalizedSearch = searchText.Trim().ToLower();
+            var normalizedSearch = searchText.Trim().ToLowerInvariant();
+            IQueryable<string> query;
 
-            var query = _context.DmsVehicleSales
-                .AsNoTracking()
-                .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
-
-            if (dealerCodes != null)
+            if (searchRegistrationNo)
             {
-                var normalizedDealerCodes = dealerCodes
-                    .Where(code => !string.IsNullOrWhiteSpace(code))
-                    .Select(code => code.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+                var historicalRegistrations =
+                    from sale in _context.DmsVehicleSales.AsNoTracking()
+                    join history in _context.JobCardServiceHistories.AsNoTracking()
+                        on sale.ChassisNo!.Trim().ToUpper() equals history.ChassisNo.Trim().ToUpper()
+                    where sale.ChassisNo != null
+                        && history.RegNo != null
+                        && history.RegNo.Trim() != ""
+                    select new { RegistrationNo = history.RegNo, DealerCode = sale.DealerCode };
 
-                if (normalizedDealerCodes.Length == 0)
-                {
-                    return new VehicleSalesChassisSearchVM
+                var currentRegistrations =
+                    from chassis in _context.ChassisDetails.AsNoTracking()
+                    join detail in _context.VehicleSaleBillDetails.AsNoTracking()
+                        on chassis.ChassisNo equals detail.ChassisNo into detailGroup
+                    from detail in detailGroup.DefaultIfEmpty()
+                    where (detail != null && detail.RegNo != null && detail.RegNo.Trim() != "")
+                        || (chassis.RegNo != null && chassis.RegNo.Trim() != "")
+                    select new
                     {
-                        ChassisNo = new List<string>(),
-                        HasMore = false
+                        RegistrationNo = detail != null && detail.RegNo != null && detail.RegNo.Trim() != ""
+                            ? detail.RegNo
+                            : chassis.RegNo!,
+                        DealerCode = chassis.DealerId
                     };
+
+                if (dealerCodes != null)
+                {
+                    var normalizedDealerCodes = dealerCodes
+                        .Where(code => !string.IsNullOrWhiteSpace(code))
+                        .Select(code => code.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    if (normalizedDealerCodes.Length == 0)
+                    {
+                        return new VehicleSalesChassisSearchVM
+                        {
+                            ChassisNo = new List<string>(),
+                            RegNo = new List<string>(),
+                            HasMore = false
+                        };
+                    }
+
+                    historicalRegistrations = historicalRegistrations.Where(x =>
+                        x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+                    currentRegistrations = currentRegistrations.Where(x =>
+                        normalizedDealerCodes.Contains(x.DealerCode.Trim()));
                 }
 
-                query = query.Where(x =>
-                    x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+                query = historicalRegistrations
+                    .Select(x => x.RegistrationNo!.Trim())
+                    .Concat(currentRegistrations.Select(x => x.RegistrationNo.Trim()));
             }
-
-            if (!string.IsNullOrWhiteSpace(normalizedSearch))
+            else
             {
-                query = query.Where(x => x.ChassisNo!.ToLower().Contains(normalizedSearch));
+                var sales = _context.DmsVehicleSales
+                    .AsNoTracking()
+                    .Where(x => x.ChassisNo != null && x.ChassisNo.Trim() != "");
+
+                if (dealerCodes != null)
+                {
+                    var normalizedDealerCodes = dealerCodes
+                        .Where(code => !string.IsNullOrWhiteSpace(code))
+                        .Select(code => code.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    if (normalizedDealerCodes.Length == 0)
+                    {
+                        return new VehicleSalesChassisSearchVM
+                        {
+                            ChassisNo = new List<string>(),
+                            RegNo = new List<string>(),
+                            HasMore = false
+                        };
+                    }
+
+                    sales = sales.Where(x =>
+                        x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+                }
+
+                query = sales.Select(x => x.ChassisNo!.Trim());
             }
 
             const int pageSize = 100;
             pageIndex = Math.Clamp(pageIndex, 0, 100000);
-            var chassisList = await query
-                .Select(x => x.ChassisNo!.Trim())
+            var values = await query
+                .Where(value => value.ToLower().Contains(normalizedSearch))
                 .Distinct()
-                .OrderBy(x => x)
+                .OrderBy(value => value)
                 .Skip(Math.Max(pageIndex, 0) * pageSize)
                 .Take(pageSize + 1)
                 .ToListAsync();
 
             return new VehicleSalesChassisSearchVM
             {
-                ChassisNo = chassisList.Take(pageSize).ToList(),
-                HasMore = chassisList.Count > pageSize
+                ChassisNo = searchRegistrationNo ? new List<string>() : values.Take(pageSize).ToList(),
+                RegNo = searchRegistrationNo ? values.Take(pageSize).ToList() : new List<string>(),
+                HasMore = values.Count > pageSize
             };
         }
         //public async Task<List<JobCardlistDetailsViewModel>> GetJobCardListRepairBill(JobCardSearchVM search)

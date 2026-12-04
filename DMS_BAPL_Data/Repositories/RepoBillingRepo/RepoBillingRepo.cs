@@ -54,6 +54,11 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
             string regNo,
             IReadOnlyCollection<string>? dealerCodes)
         {
+            if (string.Equals(chassis?.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+                chassis = string.Empty;
+            if (string.Equals(regNo?.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+                regNo = string.Empty;
+
             var normalizedDealerCodes = dealerCodes?
                 .Where(code => !string.IsNullOrWhiteSpace(code))
                 .Select(code => code.Trim())
@@ -62,6 +67,7 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
 
             if (dealerCodes != null && normalizedDealerCodes?.Length == 0)
                 return CreateEmptyRepoBillingResult();
+            var normalizedRegNo = (regNo ?? string.Empty).Trim().ToUpper();
 
             // 1. Fetch the base vehicle registration and current dealer/party info
             var baseVehicleQuery = (
@@ -88,7 +94,9 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 from ic in icJoin.DefaultIfEmpty()
 
                 where ((!string.IsNullOrWhiteSpace(chassis) && cd.ChassisNo == chassis) ||
-                       (!string.IsNullOrWhiteSpace(regNo) && cd.RegNo != null && cd.RegNo == regNo))
+                       (!string.IsNullOrWhiteSpace(regNo) &&
+                           ((cd.RegNo != null && cd.RegNo.Trim().ToUpper() == normalizedRegNo) ||
+                            (vd != null && vd.RegNo != null && vd.RegNo.Trim().ToUpper() == normalizedRegNo))))
 
                 select new
                 {
@@ -122,7 +130,9 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                     VehicleDetailsRaw = new VehicleDetailsViewModel
                     {
                         ChassisNo = cd.ChassisNo,
-                        RegNo = vd != null ? vd.RegNo : cd.RegNo ?? string.Empty,
+                        RegNo = vd != null && !string.IsNullOrWhiteSpace(vd.RegNo)
+                            ? vd.RegNo
+                            : cd.RegNo ?? string.Empty,
                         SaleDate = cd.SaleDate,
                         ItemCode = cd.ItemCode,
                         ModelName = vd != null ? vd.ModelName : string.Empty,
@@ -144,6 +154,31 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
             if (baseVehicle == null)
             {
                 var normalizedChassis = (chassis ?? string.Empty).Trim().ToUpper();
+                if (normalizedChassis.Length == 0 && normalizedRegNo.Length > 0)
+                {
+                    var historicalChassisQuery =
+                        from sale in _context.DmsVehicleSales.AsNoTracking()
+                        join history in _context.JobCardServiceHistories.AsNoTracking()
+                            on sale.ChassisNo!.Trim().ToUpper() equals history.ChassisNo.Trim().ToUpper()
+                        where sale.ChassisNo != null
+                            && history.RegNo != null
+                            && history.RegNo.Trim().ToUpper() == normalizedRegNo
+                        select new { sale.ChassisNo, sale.DealerCode, sale.InvoiceDate, sale.Id };
+
+                    if (normalizedDealerCodes != null)
+                        historicalChassisQuery = historicalChassisQuery.Where(x =>
+                            x.DealerCode != null && normalizedDealerCodes.Contains(x.DealerCode.Trim()));
+
+                    normalizedChassis = await historicalChassisQuery
+                        .OrderByDescending(x => x.InvoiceDate)
+                        .ThenByDescending(x => x.Id)
+                        .Select(x => x.ChassisNo!.Trim().ToUpper())
+                        .FirstOrDefaultAsync() ?? string.Empty;
+                }
+
+                if (normalizedChassis.Length == 0)
+                    return CreateEmptyRepoBillingResult();
+
                 var historicalSalesQuery = _context.DmsVehicleSales
                     .AsNoTracking()
                     .Where(x => x.ChassisNo != null && x.ChassisNo.Trim().ToUpper() == normalizedChassis);

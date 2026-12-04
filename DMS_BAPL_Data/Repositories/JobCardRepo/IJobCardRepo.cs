@@ -50,6 +50,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         Task<VehicleSalesChassisSearchVM> SearchVehicleSalesChassis(
             string searchText,
             int pageIndex,
-            IReadOnlyCollection<string>? dealerCodes);
+            IReadOnlyCollection<string>? dealerCodes,
+            bool searchRegistrationNo = false);
     }
 }
