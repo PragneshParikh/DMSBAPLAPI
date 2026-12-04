@@ -2257,6 +2257,13 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
                     ).ToList();
                 }
 
+                // 03.12.2026 Financier filter (the dropdown on /vehicle-sale-report was sent but never applied)
+                if (!string.IsNullOrWhiteSpace(filter.Financier))
+                {
+                    var fin = filter.Financier.Trim();
+                    rows = rows.Where(x => string.Equals((x.Financier ?? "").Trim(), fin, StringComparison.OrdinalIgnoreCase)).ToList();
+                }
+
                 rows = rows.OrderByDescending(x => x.SaleDate).ThenByDescending(x => x.SaleBillNo).ToList();
 
                 var response = new VehicleSaleBillReportResponse

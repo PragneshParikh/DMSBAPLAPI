@@ -611,6 +611,19 @@ public sealed class NewVehicleWarrantyController : ControllerBase
             overridesByChassis.TryGetValue(key, out var warrantyOverride);
             if (warrantyOverride?.HasImportedSnapshot == true)
             {
+                var importedSaleDate = warrantyOverride.DateOfSale is DateTime importedDate
+                    ? DateOnly.FromDateTime(importedDate)
+                    : (DateOnly?)null;
+                var importedStandardExpiry = warrantyOverride.DateOfStandardWarrantyExpiry
+                    ?? (importedSaleDate is DateOnly importedSaleDateValue
+                        && warrantyOverride.VehicleStandardWarrantyMonths is > 0
+                            ? importedSaleDateValue.AddMonths(warrantyOverride.VehicleStandardWarrantyMonths.Value)
+                            : null);
+                var importedExtendedExpiry = ResolveExtendedWarrantyExpiry(
+                    importedSaleDate,
+                    warrantyOverride.VehicleExtendedWarrantyMonths,
+                    warrantyOverride.DateOfExtendedWarrantyExpiry,
+                    importedStandardExpiry);
                 result.Add(new NewVehicleWarrantyResponse(
                     row.Id,
                     warrantyOverride.DealerCode ?? "",
@@ -623,17 +636,15 @@ public sealed class NewVehicleWarrantyController : ControllerBase
                     warrantyOverride.ModelName ?? "",
                     warrantyOverride.CustomerName ?? "",
                     warrantyOverride.CustomerMobileNo,
-                    warrantyOverride.DateOfSale is DateTime importedSaleDate
-                        ? DateOnly.FromDateTime(importedSaleDate)
-                        : null,
+                    importedSaleDate,
                     warrantyOverride.VehicleType ?? "",
                     warrantyOverride.VehicleStandardWarrantyMonths,
                     warrantyOverride.VehicleStandardWarrantyOdo,
                     warrantyOverride.VehicleExtendedWarrantyName,
                     warrantyOverride.VehicleExtendedWarrantyMonths,
                     warrantyOverride.VehicleExtendedWarrantyOdo,
-                    warrantyOverride.DateOfStandardWarrantyExpiry,
-                    warrantyOverride.DateOfExtendedWarrantyExpiry,
+                    importedStandardExpiry,
+                    importedExtendedExpiry,
                     warrantyOverride.LastOdoReadingDate,
                     warrantyOverride.OdoReadingAsPerLastDate,
                     warrantyOverride.CurrentWarrantyStatusAsPerDate ?? "",
@@ -679,15 +690,11 @@ public sealed class NewVehicleWarrantyController : ControllerBase
             var hasExtendedWarranty = !string.IsNullOrWhiteSpace(extendedName)
                 || extendedMonths.HasValue
                 || extendedOdo.HasValue;
-            DateOnly? calculatedExtendedExpiry = hasExtendedWarranty && standardExpiry.HasValue && extendedMonths is > 0
-                ? standardExpiry.Value.AddMonths(extendedMonths.Value)
-                : null;
-            var importedExtendedExpiry = warrantyOverride?.DateOfExtendedWarrantyExpiry;
-            var extendedExpiry = importedExtendedExpiry.HasValue && standardExpiry.HasValue
-                ? importedExtendedExpiry.Value < standardExpiry.Value
-                    ? standardExpiry
-                    : importedExtendedExpiry
-                : importedExtendedExpiry ?? calculatedExtendedExpiry;
+            var extendedExpiry = ResolveExtendedWarrantyExpiry(
+                saleDate,
+                hasExtendedWarranty ? extendedMonths : null,
+                warrantyOverride?.DateOfExtendedWarrantyExpiry,
+                standardExpiry);
             var statusExpiry = extendedExpiry ?? standardExpiry;
 
             latestOdoByChassis.TryGetValue(key, out var latestOdo);
@@ -799,6 +806,21 @@ public sealed class NewVehicleWarrantyController : ControllerBase
         if (!duration.HasValue)
             return null;
         return durationType == 2 ? checked(duration.Value * 12) : duration.Value;
+    }
+
+    private static DateOnly? ResolveExtendedWarrantyExpiry(
+        DateOnly? saleDate,
+        int? extendedMonths,
+        DateOnly? importedExpiry,
+        DateOnly? standardExpiry)
+    {
+        var expiry = saleDate.HasValue && extendedMonths is > 0
+            ? saleDate.Value.AddMonths(extendedMonths.Value)
+            : importedExpiry;
+
+        return expiry.HasValue && standardExpiry.HasValue && expiry.Value < standardExpiry.Value
+            ? standardExpiry
+            : expiry;
     }
 
     private static int? ToMonths(decimal? duration, string? durationType)

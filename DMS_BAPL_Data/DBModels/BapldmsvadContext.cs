@@ -10279,6 +10279,36 @@ public partial class BapldmsvadContext : DbContext
             entity.Property(e => e.NetAmount).HasColumnType("decimal(18, 2)");
         });
 
+        modelBuilder.Entity<WarrantyDispatchHeader>(entity =>
+        {
+            entity.ToTable("WarrantyDispatchHeader");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.DealerCode).HasMaxLength(50);
+            entity.Property(e => e.SlipPrefix).HasMaxLength(50);
+            entity.Property(e => e.DocDate).HasColumnType("date");
+            entity.Property(e => e.DispatchedThrough).HasMaxLength(100);
+            entity.Property(e => e.ContactPerson).HasMaxLength(100);
+            entity.Property(e => e.MobileNumber).HasMaxLength(20);
+            entity.Property(e => e.CourierCharges).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.DocNo).HasMaxLength(50);
+            entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+        });
+
+        modelBuilder.Entity<WarrantyDispatchDetails>(entity =>
+        {
+            entity.ToTable("WarrantyDispatchDetails");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+
+            entity.HasOne(d => d.WarrantyDispatchHeader)
+                .WithMany(p => p.WarrantyDispatchDetails)
+                .HasForeignKey(d => d.WarrantyDispatchHeaderId);
+        });
+
         modelBuilder.Entity<DmsFreeServiceClaimReport>(entity =>
         {
             entity.ToTable("DMS_FreeServiceClaimReport");

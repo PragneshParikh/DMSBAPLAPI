@@ -73,6 +73,24 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
 
+        [HttpGet("GetWarrantyDispatchById")]
+        public async Task<IActionResult> GetWarrantyDispatchById(int id)
+        {
+            try
+            {
+                var result = await _warrantyPackingRepo.GetWarrantyDispatchById(id);
+                if (result == null)
+                    return NotFound(new { message = $"Warranty Dispatch with Id {id} not found." });
+
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
     }  
+
     
 }

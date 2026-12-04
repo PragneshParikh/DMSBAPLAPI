@@ -153,7 +153,8 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> SearchVehicleSalesChassis(
             [FromQuery] string searchText,
-            [FromQuery] int pageIndex = 0)
+            [FromQuery] int pageIndex = 0,
+            [FromQuery] string searchCriteria = "chassis")
         {
             try
             {
@@ -162,7 +163,10 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 if (string.IsNullOrWhiteSpace(searchText) || searchText.Trim().Length < 2)
-                    return BadRequest("Enter at least two characters to search chassis numbers.");
+                    return BadRequest("Enter at least two characters to search.");
+                if (!string.Equals(searchCriteria, "chassis", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(searchCriteria, "regNo", StringComparison.OrdinalIgnoreCase))
+                    return BadRequest("Search criteria must be chassis or regNo.");
 
                 var dealerCodes = GetUserInfoFromToken.GetUserGroup(HttpContext)
                     ? null
@@ -173,7 +177,8 @@ namespace DMS_BAPL_Api.Controllers
                 var result = await _jobCardRepo.SearchVehicleSalesChassis(
                     searchText.Trim(),
                     Math.Max(pageIndex, 0),
-                    dealerCodes);
+                    dealerCodes,
+                    string.Equals(searchCriteria, "regNo", StringComparison.OrdinalIgnoreCase));
 
                 return Ok(result);
             }
