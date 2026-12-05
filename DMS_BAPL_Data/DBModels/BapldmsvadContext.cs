@@ -5211,6 +5211,8 @@ public partial class BapldmsvadContext : DbContext
     public virtual DbSet<DispatchMaster> DispatchMasters { get; set; }
     public virtual DbSet<ImpersonationLog> ImpersonationLogs { get; set; }
     public virtual DbSet<DmsVehicleSale> DmsVehicleSales { get; set; }
+    public virtual DbSet<DmsFreeServiceClaimReport> DmsFreeServiceClaimReports { get; set; }
+    public virtual DbSet<DmsDealerInvoiceReport> DmsDealerInvoiceReports { get; set; }
 
 
 
@@ -10305,6 +10307,64 @@ public partial class BapldmsvadContext : DbContext
             entity.HasOne(d => d.WarrantyDispatchHeader)
                 .WithMany(p => p.WarrantyDispatchDetails)
                 .HasForeignKey(d => d.WarrantyDispatchHeaderId);
+        });
+
+        modelBuilder.Entity<DmsFreeServiceClaimReport>(entity =>
+        {
+            entity.ToTable("DMS_FreeServiceClaimReport");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.ClaimRate).HasColumnType("decimal(18,2)");
+            entity.Property(e => e.GstAmount).HasColumnType("decimal(18,2)");
+            entity.Property(e => e.ClaimDate).HasColumnType("date");
+            entity.Property(e => e.InvoiceDate).HasColumnType("date");
+            entity.Property(e => e.JobDate).HasColumnType("date");
+            entity.Property(e => e.SaleDate).HasColumnType("date");
+        });
+
+        modelBuilder.Entity<DmsDealerInvoiceReport>(entity =>
+        {
+            entity.ToTable("DMS_DealerInvoiceReport");
+
+            entity.Property(e => e.BillNo).HasMaxLength(100);
+            entity.Property(e => e.BrandClassification).HasMaxLength(150);
+            entity.Property(e => e.CgstAmt).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.CgstPercent).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.ChassisNo).HasMaxLength(100);
+            entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getdate())");
+            entity.Property(e => e.Date).HasColumnType("datetime");
+            entity.Property(e => e.DealerCode).HasMaxLength(50);
+            entity.Property(e => e.DealerState).HasMaxLength(100);
+            entity.Property(e => e.Description).HasMaxLength(300);
+            entity.Property(e => e.Discount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.IgstAmt).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.IgstPercent).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.InsuranceParty).HasMaxLength(250);
+            entity.Property(e => e.Item).HasMaxLength(150);
+            entity.Property(e => e.ItemGroup).HasMaxLength(150);
+            entity.Property(e => e.ItemType).HasMaxLength(100);
+            entity.Property(e => e.IssueType).HasMaxLength(100);
+            entity.Property(e => e.JobDate).HasColumnType("datetime");
+            entity.Property(e => e.JobNumber).HasMaxLength(100);
+            entity.Property(e => e.JobSource).HasMaxLength(150);
+            entity.Property(e => e.JobType).HasMaxLength(100);
+            entity.Property(e => e.Location).HasMaxLength(200);
+            entity.Property(e => e.LocationCode).HasMaxLength(50);
+            entity.Property(e => e.ModelName).HasMaxLength(200);
+            entity.Property(e => e.OdoReading).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.PartyName).HasMaxLength(250);
+            entity.Property(e => e.Qty).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.Rate).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.RegNo).HasMaxLength(100);
+            entity.Property(e => e.ServiceHead).HasMaxLength(150);
+            entity.Property(e => e.ServiceType).HasMaxLength(150);
+            entity.Property(e => e.SgstAmt).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.SgstPercent).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.Total).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.TxblTotal).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.Type).HasMaxLength(100);
+            entity.Property(e => e.VehicleType).HasMaxLength(100);
         });
 
         OnModelCreatingPartial(modelBuilder);

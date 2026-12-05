@@ -66,7 +66,7 @@ namespace DMS_BAPL_Data.Services.FreeServiceClaimService
             }
         }
         Task<IEnumerable<PendingApprovalJobCardViewModel>> IFreeServiceClaimService.GetPendingApprovalJobCard(string? dealerCode) => _freeServiceClaimRepo.GetPendingApprovalJobCard(dealerCode);
-        Task<PagedResponse<FreeServiceClaimHeaderViewModel>> IFreeServiceClaimService.GetWarrantyClaimByDealerCode(string dealerCode, int pageSize, int pageIndex, DateTime? fromDate, DateTime? toDate) => _freeServiceClaimRepo.GetWarrantyClaimByDealerCode(dealerCode, pageSize, pageIndex,fromDate,toDate);
+        Task<PagedResponse<FreeServiceClaimHeaderViewModel>> IFreeServiceClaimService.GetWarrantyClaimByDealerCode(string dealerCode, int pageSize, int pageIndex, DateTime? fromDate, DateTime? toDate) => _freeServiceClaimRepo.GetWarrantyClaimByDealerCode(dealerCode, pageSize, pageIndex, fromDate, toDate);
         Task<object?> IFreeServiceClaimService.GetClaimById(int Id) => _freeServiceClaimRepo.GetClaimById(Id);
         public async Task<bool> Update(FreeServiceClaimViewModel freeServiceClaimViewModel)
         {
@@ -121,5 +121,19 @@ namespace DMS_BAPL_Data.Services.FreeServiceClaimService
             return await _freeServiceClaimRepo.GenerateInvoice(id, userId);
         }
 
+        public Task<object> GetSavedClaimReport( string? dealerCode,string? locationCode,string? claimNo, string? chassisNo,string? status,DateTime? fromDate, DateTime? toDate, int pageIndex, int pageSize)
+        {
+            return _freeServiceClaimRepo.GetSavedClaimReport(dealerCode, locationCode, claimNo, chassisNo, status, fromDate, toDate, pageIndex, pageSize);
+        }
+        public Task<byte[]> ExportSavedClaimReport(
+    string? dealerCode,
+    string? locationCode,
+    string? claimNo,
+    string? chassisNo,
+    string? status,
+    DateTime? fromDate,
+    DateTime? toDate) =>
+    _freeServiceClaimRepo.ExportSavedClaimReport(
+        dealerCode, locationCode, claimNo, chassisNo, status, fromDate, toDate);
     }
 }

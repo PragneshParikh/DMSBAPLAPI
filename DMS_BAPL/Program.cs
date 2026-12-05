@@ -122,7 +122,7 @@ builder.Services.AddSwaggerGen(c =>
 });
 QuestPDF.Settings.License = LicenseType.Community;
 builder.Services.AddDbContext<BapldmsvadContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"), sql => sql.CommandTimeout(180)));
 
 builder.Services.AddDbContext<BAPLdbIdentityContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
