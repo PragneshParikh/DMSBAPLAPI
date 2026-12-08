@@ -300,7 +300,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> GetJobReportSummaryStats(
-            [FromQuery] string dealerCode, [FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
+            [FromQuery] string? dealerCode = null, [FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
         {
             try
             {

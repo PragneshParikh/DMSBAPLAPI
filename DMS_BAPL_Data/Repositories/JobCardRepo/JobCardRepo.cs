@@ -1392,6 +1392,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             IsDelete = x.jh.IsDelete,
                             CreatedDate = x.jh.CreatedDate,
                             UpdatedDate = x.jh.UpdatedDate,
+                            CreationSource = x.jh.CreationSource,
 
                             // CHANGED: both "Closed" and "Complete" branches now
                             // require rb.IsDelete != true. Once a repair bill is
@@ -1608,6 +1609,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     Observation = jobCardDetails.JobCardHeader.Observation,
                     SupervisorComment = jobCardDetails.JobCardHeader.SupervisorComment,
                     IsPdiSuccess = jobCardDetails.JobCardHeader.IsPdiSuccess,
+                    CreationSource = jobCardDetails.JobCardHeader.CreationSource ?? "Portal",
                     CreatedBy = userId,
                     CreatedDate = DateTime.Now,
                 };
@@ -2677,15 +2679,17 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 join JCC in _context.JobCardCustomers
                                     on JCH.Id equals JCC.JobCardHeaderId
 
-                                join LM in _context.LedgerMasters
-                                    on JCC.CustomerLedgerId equals LM.Id
+                                join ledger in _context.LedgerMasters
+                                    on JCC.CustomerLedgerId equals ledger.Id into ledgerGroup
+                                from LM in ledgerGroup.DefaultIfEmpty()
 
-                                join S in _context.States
-                                    on DM.State equals S.StateName
+                                join state in _context.States
+                                    on DM.State equals state.StateName into stateGroup
+                                from S in stateGroup.DefaultIfEmpty()
 
                                 where JCH.Id == id
 
-                                let taxType = S.StateId == LM.State ? "S" : "O"
+                                let taxType = LM != null && S != null && S.StateId == LM.State ? "S" : "O"
 
                                 select new
                                 {

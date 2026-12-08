@@ -211,6 +211,7 @@ namespace DMS_BAPL_Data.JobCardScanner
         public string JobCardNumber { get; set; } = "";
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
+        public string CreatedFrom { get; set; } = "Legacy";
         public string Status { get; set; } = "";
         public string? Stage { get; set; }
         public string? ManualJobNo { get; set; }
@@ -335,6 +336,43 @@ namespace DMS_BAPL_Data.JobCardScanner
         public DateTime? ExpectedDeliveryAt { get; set; }
         public string? AssignedTechnicianName { get; set; }
         public string? CustomerState { get; set; }
+    }
+
+    /// <summary>PUT api/b2b-jobcard/{id}/form - editable fields from the DMS job-card form.</summary>
+    public class B2BJobCardFormUpdateRequest
+    {
+        public string? RegNo { get; set; }
+        public string? Model { get; set; }
+        public string? Variant { get; set; }
+        public string? Color { get; set; }
+        public string? BatteryNo { get; set; }
+        public string? MotorNo { get; set; }
+        public string? ControllerNo { get; set; }
+        public string? ConverterNo { get; set; }
+        public string? ChargerNo { get; set; }
+        public DateOnly? PurchaseDate { get; set; }
+        public string? CustomerName { get; set; }
+        public string? CustomerMobile { get; set; }
+        public string? CustomerEmail { get; set; }
+        public string? CustomerAddress { get; set; }
+        public string? CustomerCity { get; set; }
+        public string? CustomerState { get; set; }
+        public int? JobTypeId { get; set; }
+        public int? ServiceHeadId { get; set; }
+        public string? Priority { get; set; }
+        public string? ServiceLocationCode { get; set; }
+        public string? ServiceLocationName { get; set; }
+        public int? JobSourceId { get; set; }
+        public string? JobSourceName { get; set; }
+        public string? ManualJobNo { get; set; }
+        public string? CouponNo { get; set; }
+        public string? SupervisorName { get; set; }
+        public string? TechnicianName { get; set; }
+        public double? OdometerAtCheckIn { get; set; }
+        public int? BatteryLevelAtCheckIn { get; set; }
+        public DateTime? ExpectedDeliveryAt { get; set; }
+        public string? CustomerVoice { get; set; }
+        public List<string> Complaints { get; set; } = new();
     }
 
     public class B2BSaveResultDto

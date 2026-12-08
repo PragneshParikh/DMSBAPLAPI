@@ -18,7 +18,7 @@ namespace DMS_BAPL_Data.Services.ReportService
         Task<JobReportPagedResponse<JobReportViewModel>> GetJobReportByDealerAsync(string dealerCode, int pageIndex, int pageSize, DateTime? fromDate, DateTime? toDate);
         Task<JobReportPagedResponse<JobReportViewModel>> GetFilteredJobReportAsync(JobReportFilterModel filter);
         Task<List<JobReportViewModel>> GetJobReportForExportAsync(string dealerCode, DateTime? fromDate, DateTime? toDate);
-        Task<JobReportSummaryStats> GetReportSummaryStatsAsync(string dealerCode, DateTime? fromDate, DateTime? toDate);
+        Task<JobReportSummaryStats> GetReportSummaryStatsAsync(string? dealerCode, DateTime? fromDate, DateTime? toDate);
         Task<StockAdjustmentEditViewModel?> GetStockAdjustmentByIdAsync(int id);
         Task DeleteStockAdjustmentAsync(int id);
         Task<byte[]> ExportStockAdjustmentExcelAsync(DateTime fromDate, DateTime toDate, string? locationCode);

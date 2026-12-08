@@ -129,7 +129,7 @@ namespace DMS_BAPL_Data.Services.ReportService
         }
 
         public async Task<JobReportSummaryStats> GetReportSummaryStatsAsync(
-           string dealerCode,
+           string? dealerCode,
            DateTime? fromDate,
            DateTime? toDate)
         {

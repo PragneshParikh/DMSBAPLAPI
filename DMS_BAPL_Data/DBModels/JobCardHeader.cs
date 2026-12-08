@@ -75,6 +75,8 @@ public partial class JobCardHeader
 
     public string? EstNo { get; set; }
 
+    public string CreationSource { get; set; } = "Portal";
+
     public virtual ICollection<Ffirheader> Ffirheaders { get; set; } = new List<Ffirheader>();
 
     public virtual ICollection<JobCardBatteryDetail> JobCardBatteryDetails { get; set; } = new List<JobCardBatteryDetail>();

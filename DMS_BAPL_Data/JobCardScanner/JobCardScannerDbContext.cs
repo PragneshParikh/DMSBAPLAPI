@@ -89,7 +89,7 @@ namespace DMS_BAPL_Data.JobCardScanner
 
             b.Entity<JcsJobCard>(e =>
             {
-                e.ToTable("JobCards", "dbo");
+                e.ToTable("JobCards", "dbo", table => table.UseSqlOutputClause(false));
                 e.HasKey(x => x.Id);
                 e.Property(x => x.JobCardNumber).HasMaxLength(40).IsRequired();
                 // enum names stored as strings, exactly like JobCardScanner's own DbContext
@@ -109,6 +109,7 @@ namespace DMS_BAPL_Data.JobCardScanner
                 e.Property(x => x.BaplServiceHeadName).HasMaxLength(120);
                 e.Property(x => x.BaplServiceTypeName).HasMaxLength(120);
                 e.Property(x => x.BaplServiceLocationCode).HasMaxLength(20);
+                e.Property(x => x.CreatedFrom).HasMaxLength(10).IsRequired();
                 e.HasOne(x => x.Dealer).WithMany().HasForeignKey(x => x.DealerId);
                 e.HasOne(x => x.Vehicle).WithMany().HasForeignKey(x => x.VehicleId);
                 e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId);
@@ -118,7 +119,7 @@ namespace DMS_BAPL_Data.JobCardScanner
 
             b.Entity<JcsJobCardComplaint>(e =>
             {
-                e.ToTable("JobCardComplaints", "dbo");
+                e.ToTable("JobCardComplaints", "dbo", table => table.UseSqlOutputClause(false));
                 e.HasKey(x => x.Id);
                 e.Property(x => x.Description).HasMaxLength(500).IsRequired();
                 e.Property(x => x.Category).HasMaxLength(80);
@@ -305,6 +306,7 @@ namespace DMS_BAPL_Data.JobCardScanner
         public int? BaplServiceTypeId { get; set; }
         public string? BaplServiceTypeName { get; set; }
         public string? BaplServiceLocationCode { get; set; }
+        public string CreatedFrom { get; set; } = "Portal";
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
         public Guid? CreatedById { get; set; }
