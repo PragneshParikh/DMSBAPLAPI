@@ -8,7 +8,7 @@ public partial class DealerMaster
     public int Id { get; set; }
 
     public string Compname { get; set; } = null!;
-    public string DealerName { get; set; } = null!;
+   // public string DealerName { get; set; } = null!;
 
     public string Compcode { get; set; } = null!;
 
