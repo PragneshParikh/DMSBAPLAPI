@@ -46,8 +46,9 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
         Task<B2BVehicleCardDto> GetVehicleAsync(B2BCaller caller, string? value, string? dealerCode, CancellationToken ct);
         Task<B2BPagedDto<B2BJobCardListRowDto>> ListAsync(B2BCaller caller, B2BJobCardFilter filter, CancellationToken ct);
         Task<B2BJobCardDetailDto> GetAsync(B2BCaller caller, Guid id, CancellationToken ct);
-        Task<B2BSaveResultDto> CreateAsync(B2BCaller caller, B2BJobCardCreateRequest req, CancellationToken ct);
+        Task<B2BSaveResultDto> CreateAsync(B2BCaller caller, B2BJobCardCreateRequest req, string? createdFrom, CancellationToken ct);
         Task<B2BSaveResultDto> UpdateAsync(B2BCaller caller, Guid id, B2BJobCardUpdateRequest req, CancellationToken ct);
+        Task<B2BSaveResultDto> UpdateFormAsync(B2BCaller caller, Guid id, B2BJobCardFormUpdateRequest req, CancellationToken ct);
         /// <summary>Opens the JobCardScanner connection and counts a few tables - for the connectivity check endpoint.</summary>
         Task<object> PingAsync(CancellationToken ct);
     }

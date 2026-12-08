@@ -269,8 +269,10 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-
-
+                jobCardDetailsView.JobCardHeader.CreationSource =
+                    string.Equals(Request.Headers["X-Client-Source"].ToString(), "App", StringComparison.OrdinalIgnoreCase)
+                        ? "App"
+                        : "Portal";
                 var result = await _jobCardRepo.InsertJobCardinfoDetails(jobCardDetailsView, userId);
                 if (result > 0)
                 {

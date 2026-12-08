@@ -121,6 +121,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public DateTime CreatedDate { get; set; }
         public string UpdatedBy { get; set; }
         public DateTime? UpdatedDate { get; set; }
+        public string? CreationSource { get; set; }
     }
     public class JobCardBatteryVM
     {

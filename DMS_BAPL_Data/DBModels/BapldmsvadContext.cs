@@ -7197,6 +7197,7 @@ public partial class BapldmsvadContext : DbContext
                 .HasMaxLength(100)
                 .IsUnicode(false);
             entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+            entity.Property(e => e.CreationSource).HasMaxLength(10).IsRequired();
             entity.Property(e => e.DealerCode)
                 .HasMaxLength(100)
                 .IsUnicode(false);

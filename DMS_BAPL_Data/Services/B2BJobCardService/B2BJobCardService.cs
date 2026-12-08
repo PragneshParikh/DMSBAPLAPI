@@ -27,7 +27,8 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
     ///    PriorityLabel), complaints from dbo.ComplaintMasters, workshop from dbo.WorkshopLocations, ServiceType / Source
     ///    mapped from the DMS job type / job source name, odometer must be greater than the previous reading,
     ///    expected delivery required, at least one complaint.
-    ///  - Controllers/JobCardsController.cs Update: only Priority, ExpectedDeliveryAt and AssignedTechnicianName.
+    ///  - Controllers/JobCardsController.cs Update: only Priority, ExpectedDeliveryAt and AssignedTechnicianName;
+    ///    the DMS form update endpoint also persists the editable fields captured by the DMS B2B form.
     /// Not reproduced (stay in the JobCardScanner app): photos (blob upload), ERP push, SMS, workflow stage moves.
     /// </summary>
     public class B2BJobCardService : IB2BJobCardService
@@ -468,6 +469,7 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
                     JobCardNumber = j.JobCardNumber,
                     CreatedAt = j.CreatedAt,
                     UpdatedAt = j.UpdatedAt,
+                    CreatedFrom = j.CreatedFrom,
                     Stage = j.CurrentStage != null ? j.CurrentStage.Label : null,
                     ManualJobNo = j.BaplManualJobNo,
                     ServiceLocation = j.BaplServiceLocation,
@@ -627,7 +629,7 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
             ex.GetBaseException() is SqlException sql && (sql.Number == 2601 || sql.Number == 2627)
             && sql.Message.Contains("JobCardNumber", StringComparison.OrdinalIgnoreCase);
 
-        public async Task<B2BSaveResultDto> CreateAsync(B2BCaller caller, B2BJobCardCreateRequest req, CancellationToken ct)
+        public async Task<B2BSaveResultDto> CreateAsync(B2BCaller caller, B2BJobCardCreateRequest req, string? createdFrom, CancellationToken ct)
         {
             if (req == null) throw new B2BValidationException("Nothing to save.");
             var dealer = (await ResolveDealerAsync(caller, req.DealerCode, true, ct))!;
@@ -819,6 +821,7 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
                         BaplTechnicianName = Clean(req.TechnicianName, 120),
                         CreatedAt = now,
                         UpdatedAt = now,
+                        CreatedFrom = string.Equals(createdFrom, "App", StringComparison.OrdinalIgnoreCase) ? "App" : "Portal",
                         CreatedById = null   // DMS users are not JobCardScanner Users (FK); see the stage-history note
                     };
                     foreach (var c in complaints)
@@ -903,6 +906,146 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
             jc.UpdatedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(ct);
             return new B2BSaveResultDto { Id = jc.Id, JobCardNumber = jc.JobCardNumber, Message = $"B2B Job Card {jc.JobCardNumber} updated." };
+        }
+
+        public async Task<B2BSaveResultDto> UpdateFormAsync(B2BCaller caller, Guid id, B2BJobCardFormUpdateRequest req, CancellationToken ct)
+        {
+            if (req == null) throw new B2BValidationException("Nothing to save.");
+            var jc = await LoadForCallerAsync(caller, id, true, ct);
+            if (!Editable(jc.Status)) throw new B2BValidationException($"Job card {jc.JobCardNumber} is {jc.Status} and cannot be changed.");
+            if (jc.Vehicle == null || jc.Customer == null)
+                throw new B2BValidationException("The job card is missing its vehicle or customer details.");
+
+            if (req.JobTypeId is null or <= 0) throw new B2BValidationException("Job Type is required.");
+            if (req.ServiceHeadId is null or <= 0) throw new B2BValidationException("Service Head is required.");
+            if (string.IsNullOrWhiteSpace(req.Priority)) throw new B2BValidationException("Priority is required.");
+            var menu = await _db.ServiceMenuMasters.AsNoTracking()
+                .Where(r => r.IsActive && r.JobTypeId == req.JobTypeId && r.ServiceHeadId == req.ServiceHeadId)
+                .ToListAsync(ct);
+            var menuRow = menu.FirstOrDefault(r =>
+                string.Equals(r.PriorityLabel, req.Priority.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (menuRow == null) throw new B2BValidationException("Job Type, Service Head, or Priority is not valid.");
+            if (!Enum.TryParse<JcsJobCardPriority>(menuRow.PriorityLabel, true, out var priority))
+                throw new B2BValidationException("Priority is not valid.");
+
+            var locationCode = Clean(req.ServiceLocationCode, 20);
+            if (locationCode == null) throw new B2BValidationException("Service Location (workshop) is required.");
+            var workshops = await WorkshopsOfAsync(jc.DealerId, ct);
+            string? locationName;
+            if (workshops.Count > 0)
+            {
+                var workshop = workshops.FirstOrDefault(w =>
+                    string.Equals(w.LocCode, locationCode, StringComparison.OrdinalIgnoreCase));
+                if (workshop == null) throw new B2BValidationException("This Service Location is not a workshop of the dealer.");
+                locationCode = workshop.LocCode;
+                locationName = workshop.LocName;
+            }
+            else
+            {
+                locationName = Clean(req.ServiceLocationName, 200) ?? locationCode;
+            }
+
+            if (req.OdometerAtCheckIn is null or < 0) throw new B2BValidationException("Odometer (km) is required.");
+            if (req.BatteryLevelAtCheckIn is < 0 or > 100) throw new B2BValidationException("Battery level must be 0 to 100 %.");
+            if (req.ExpectedDeliveryAt == null) throw new B2BValidationException("Expected delivery is required.");
+            var customerName = Clean(req.CustomerName, 200);
+            var customerMobile = Regex.Replace(req.CustomerMobile ?? "", @"\D", "");
+            if (customerName == null) throw new B2BValidationException("Customer name is required.");
+            if (customerMobile.Length != 10) throw new B2BValidationException("Customer mobile must have 10 digits.");
+            var customerState = Clean(req.CustomerState, 100);
+            if (customerState == null) throw new B2BValidationException("Customer State is required for tax calculation.");
+            var complaints = (req.Complaints ?? new List<string>())
+                .Select(c => (c ?? "").Trim())
+                .Where(c => c.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (complaints.Count == 0) throw new B2BValidationException("Add at least one complaint.");
+            if (complaints.Any(c => c.Length > 500)) throw new B2BValidationException("A complaint can have at most 500 characters.");
+
+            var vehicle = jc.Vehicle;
+            vehicle.Model = Clean(req.Model, 100) ?? throw new B2BValidationException("Model is required.");
+            vehicle.RegNo = Clean(req.RegNo, 30)?.ToUpperInvariant();
+            vehicle.Variant = Clean(req.Variant, 60);
+            vehicle.Color = Clean(req.Color, 40);
+            vehicle.BatteryNo = Clean(req.BatteryNo, 50);
+            vehicle.MotorNo = Clean(req.MotorNo, 50);
+            vehicle.ControllerNo = Clean(req.ControllerNo, 50);
+            vehicle.ConverterNo = Clean(req.ConverterNo, 50);
+            vehicle.ChargerNo = Clean(req.ChargerNo, 50);
+            vehicle.PurchaseDate = req.PurchaseDate;
+            vehicle.Odometer = Math.Max(vehicle.Odometer, req.OdometerAtCheckIn.Value);
+
+            var customer = jc.Customer;
+            customer.Name = customerName;
+            customer.Mobile = customerMobile;
+            customer.Email = Clean(req.CustomerEmail, 200);
+            customer.Address = Clean(req.CustomerAddress, 300);
+            customer.City = Clean(req.CustomerCity, 100);
+            customer.State = customerState;
+
+            jc.ServiceType = MapJobType(menuRow.JobTypeName);
+            jc.Source = MapJobSource(Clean(req.JobSourceName, 60) ?? "");
+            jc.Priority = priority;
+            jc.OdometerAtCheckIn = req.OdometerAtCheckIn.Value;
+            jc.BatteryLevelAtCheckIn = req.BatteryLevelAtCheckIn;
+            jc.ExpectedDeliveryAt = req.ExpectedDeliveryAt.Value.Kind == DateTimeKind.Local
+                ? req.ExpectedDeliveryAt.Value.ToUniversalTime()
+                : req.ExpectedDeliveryAt.Value;
+            jc.CustomerConsentNotes = Clean(req.CustomerVoice, 2000);
+            jc.BaplJobType = menuRow.JobTypeName;
+            jc.BaplJobTypeId = menuRow.JobTypeId;
+            jc.BaplServiceHeadId = menuRow.ServiceHeadId;
+            jc.BaplServiceHeadName = menuRow.ServiceHeadName;
+            jc.BaplServiceLocationCode = locationCode;
+            jc.BaplServiceLocation = locationName;
+            jc.BaplJobSourceId = req.JobSourceId;
+            jc.BaplJobSourceName = Clean(req.JobSourceName, 60);
+            jc.BaplManualJobNo = Clean(req.ManualJobNo, 40);
+            jc.BaplCouponNo = Clean(req.CouponNo, 100);
+            jc.BaplSupervisorName = Clean(req.SupervisorName, 120);
+            jc.BaplTechnicianName = Clean(req.TechnicianName, 120);
+            jc.AssignedTechnicianName = Clean(req.TechnicianName, 120);
+            var oldComplaints = jc.Complaints.ToArray();
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            if (oldComplaints.Length > 0)
+            {
+                // This table has triggers; delete directly so EF does not interpret trigger row counts as concurrency conflicts.
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM [dbo].[JobCardComplaints] WHERE [JobCardId] = {jc.Id}", ct);
+                foreach (var oldComplaint in oldComplaints)
+                    _db.Entry(oldComplaint).State = EntityState.Detached;
+            }
+            jc.Complaints.Clear();
+            foreach (var complaint in complaints)
+            {
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"INSERT INTO [dbo].[JobCardComplaints] ([Id], [JobCardId], [Description], [IsCustomerVoice], [CreatedAt]) VALUES ({Guid.NewGuid()}, {jc.Id}, {complaint}, {true}, {DateTime.UtcNow})", ct);
+            }
+            jc.UpdatedAt = DateTime.UtcNow;
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                var entities = string.Join(", ", ex.Entries.Select(entry =>
+                {
+                    var keyValues = entry.Metadata.FindPrimaryKey()?.Properties
+                        .Select(property => $"{property.Name}={entry.Property(property.Name).CurrentValue}");
+                    return $"{entry.Metadata.ClrType.Name} ({entry.State}) [{string.Join(",", keyValues ?? Enumerable.Empty<string>())}]";
+                }));
+                _logger.LogError(ex, "B2B job card {Id} form update affected no rows for entities: {Entities}", id, entities);
+                await transaction.RollbackAsync(ct);
+                throw;
+            }
+            await transaction.CommitAsync(ct);
+
+            return new B2BSaveResultDto
+            {
+                Id = jc.Id,
+                JobCardNumber = jc.JobCardNumber,
+                Message = $"B2B Job Card {jc.JobCardNumber} updated."
+            };
         }
 
         // ===================================================================== photos (JobCardScanner dbo.JobCardPhotos)

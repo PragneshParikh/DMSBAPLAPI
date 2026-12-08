@@ -138,7 +138,7 @@ namespace DMS_BAPL_Api.Controllers
 
         [HttpPost]
         public Task<IActionResult> Create([FromBody] B2BJobCardCreateRequest req, CancellationToken ct) =>
-            Run(async c => Ok(await _service.CreateAsync(c, req, ct)), "Save B2B job card");
+            Run(async c => Ok(await _service.CreateAsync(c, req, Request.Headers["X-Client-Source"].ToString(), ct)), "Save B2B job card");
 
         /// <summary>
         /// Check-in photos, multipart/form-data: files (1..10 images) + captions (same order, optional). Stored like the
@@ -179,5 +179,9 @@ namespace DMS_BAPL_Api.Controllers
         [HttpPut("{id:guid}")]
         public Task<IActionResult> Update(Guid id, [FromBody] B2BJobCardUpdateRequest req, CancellationToken ct) =>
             Run(async c => Ok(await _service.UpdateAsync(c, id, req, ct)), "Update B2B job card");
+
+        [HttpPut("{id:guid}/form")]
+        public Task<IActionResult> UpdateForm(Guid id, [FromBody] B2BJobCardFormUpdateRequest req, CancellationToken ct) =>
+            Run(async c => Ok(await _service.UpdateFormAsync(c, id, req, ct)), "Update B2B job card form");
     }
 }
