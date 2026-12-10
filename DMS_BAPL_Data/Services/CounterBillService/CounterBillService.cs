@@ -2,6 +2,8 @@
 using DMS_BAPL_Data.Repositories.PrefixRepo;
 using DMS_BAPL_Data.Services.ExcelServices;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,14 +26,39 @@ namespace DMS_BAPL_Data.Services.CounterBillService
 
         public async Task<int> SaveCounterBillAsync(CounterBillViewModel model, string userName)
         {
-            var result = await _repo.SaveCounterBillAsync(model, userName);
+            int result;
+            try
+            {
+                result = await _repo.SaveCounterBillAsync(model, userName);
+            }
+            catch (DbUpdateException ex) when (IsDuplicateCounterBillNumber(ex))
+            {
+                if (!string.IsNullOrWhiteSpace(model.Header.DealerCode))
+                {
+                    await _prefixRepo.UpdateNextNumberByDealerByModule(
+                        model.Header.DealerCode,
+                        "counter_bill");
+                }
+
+                throw new InvalidOperationException(
+                    "The generated Counter Bill number is already in use. A new number is available; please retry the save.",
+                    ex);
+            }
+
             if (result != 0)
             {
 
-                await _prefixRepo.UpdateNextNumberByDealerByModule(model.Header.DealerCode, "counter-bill");
+                await _prefixRepo.UpdateNextNumberByDealerByModule(model.Header.DealerCode, "counter_bill");
 
             }
             return result;
+        }
+
+        private static bool IsDuplicateCounterBillNumber(DbUpdateException exception)
+        {
+            return exception.InnerException is SqlException sqlException
+                && (sqlException.Number == 2601 || sqlException.Number == 2627)
+                && sqlException.Message.Contains("CounterBillHeader", StringComparison.OrdinalIgnoreCase);
         }
 
         public async Task<int> UpdateCounterBillAsync(CounterBillViewModel model, string userName, int id)

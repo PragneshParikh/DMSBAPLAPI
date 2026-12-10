@@ -41,5 +41,10 @@ namespace DMS_BAPL_Data.Services.InventoryService
         Task<IEnumerable<object>> IPartInventoryService.GetByItemCode(List<string> itemCode) => _partInventoryRepo.GetByItemCode(itemCode);
         Task<IEnumerable<object>> IPartInventoryService.GetPartsByDealerAndDateRange(InventoryFilterViewModel inventoryFilterViewModel)
          => _partInventoryRepo.GetPartsByDealerAndDateRange(inventoryFilterViewModel);
+
+        Task<IReadOnlyList<ItemLedgerEntryViewModel>> IPartInventoryService.GetItemLedger(
+            ItemLedgerFilterViewModel filter,
+            CancellationToken cancellationToken)
+            => _partInventoryRepo.GetItemLedger(filter, cancellationToken);
     }
 }

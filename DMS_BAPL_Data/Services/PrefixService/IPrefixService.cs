@@ -10,6 +10,7 @@ namespace DMS_BAPL_Data.Services.PrefixService
         Task<PagedResponse<NumberSequence>> GetPrefixByPagedAsync(string? searchTerms, int pageIndex, int pageSize);
         Task<IEnumerable<NumberSequence>> GetPrefixByDealerCode(string dealerCode);
         Task<NumberSequence> GetPrefixByDealerCodeModuleName(string dealerCode, string moduleName);
+        Task<NumberSequence?> GetNextAvailableCounterBillSequence(string dealerCode, string moduleName);
         Task<int> InsertPrefix(NumberSequenceViewModel numberSequenceViewModel);
         Task<int> AddPrefixForDealers(NumberSequenceViewModel numberSequenceViewModel);
         Task<int> UpdateNextNumberByDealerByModule(string dealerCode, string moduleName);

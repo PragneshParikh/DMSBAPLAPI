@@ -63,19 +63,26 @@ namespace DMS_BAPL_Data.Services.VehicleStockTransferService
                 throw;
             }
         }
-        public async Task<byte[]> DownloadTransferExcel(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null)
+        public async Task<byte[]> DownloadTransferExcel(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null, string? dealerCode = null)
         {
             try
             {
-                var data = await _transferRepo.GetExcelReportData(dateFrom, dateTo, issuingLocation, receivingLocation, search);
+                var data = await _transferRepo.GetExcelReportData(dateFrom, dateTo, issuingLocation, receivingLocation, search, dealerCode);
                 var properties = typeof(VehicleStockExcelViewModel).GetProperties().ToList();
-                var columns = properties.Select(p => p.Name).ToList();
+                var excludedColumns = new HashSet<string>(StringComparer.Ordinal)
+                {
+                    nameof(VehicleStockExcelViewModel.id),
+                    nameof(VehicleStockExcelViewModel.IssuingLocationCode),
+                    nameof(VehicleStockExcelViewModel.ReceivingLocationCode)
+                };
+                var exportProperties = properties.Where(p => !excludedColumns.Contains(p.Name)).ToList();
+                var columns = exportProperties.Select(p => p.Name).ToList();
 
                 var rows = data.Select(d =>
                 {
                     var dict = new Dictionary<string, object>();
 
-                    foreach (var prop in properties)
+                    foreach (var prop in exportProperties)
                     {
                         var value = prop.GetValue(d);
                         if (value is DateTime dateTime)
@@ -93,7 +100,7 @@ namespace DMS_BAPL_Data.Services.VehicleStockTransferService
 
                 var model = new ExcelExportViewModel
                 {
-                    SheetName = "Vehicle Stock Transfer",
+                    SheetName = "Vehicle Transfer Report",
                     Columns = columns,
                     Rows = rows
                 };

@@ -16,17 +16,10 @@ namespace DMS_BAPL_Api.Controllers
             _vehicleStockTransferService = vehicleStockTransferService;
         }
         [HttpPost("create")]
-        public async Task<IActionResult> CreateAsync(VehicleStockTransferCreateEditViewModel model)
+        public async Task<IActionResult> CreateAsync([FromBody] VehicleStockTransferCreateEditViewModel model)
         {
-            try
-            {
-                var result = await _vehicleStockTransferService.CreateAsync(model);
-                return Ok(result);
-            }
-            catch (Exception ex)
-            {
-                throw ex;
-            }
+            var result = await _vehicleStockTransferService.CreateAsync(model);
+            return Ok(result);
         }
         [HttpGet("list")]
 
@@ -65,12 +58,12 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<RoleWiseMenuRight>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<IActionResult> Download(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null)
+        public async Task<IActionResult> Download(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null, string? dealerCode = null)
         {
             try
             {
 
-                var file = await _vehicleStockTransferService.DownloadTransferExcel(dateFrom, dateTo,issuingLocation,receivingLocation,search);
+                var file = await _vehicleStockTransferService.DownloadTransferExcel(dateFrom, dateTo,issuingLocation,receivingLocation,search,dealerCode);
 
                 return File(
                     file,

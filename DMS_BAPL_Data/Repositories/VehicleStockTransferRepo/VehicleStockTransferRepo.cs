@@ -1,5 +1,4 @@
 ﻿using DMS_BAPL_Data.DBModels;
-using DMS_BAPL_Data.Services.InventoryService;
 using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.Http;
@@ -16,12 +15,10 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
     {
         private readonly BapldmsvadContext _context;
         private readonly IHttpContextAccessor _httpContext;
-        private readonly IPartInventoryService _partInventoryService;
-        public VehicleStockTransferRepo(BapldmsvadContext context, IHttpContextAccessor httpContext, IPartInventoryService partInventoryService)
+        public VehicleStockTransferRepo(BapldmsvadContext context, IHttpContextAccessor httpContext)
         {
             _context = context;
             _httpContext = httpContext;
-            _partInventoryService = partInventoryService;
         }
 
         public async Task<int> CreateAsync(VehicleStockTransferCreateEditViewModel model)
@@ -82,60 +79,6 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
                 }
                 await _context.SaveChangesAsync();
 
-                var itemCodes = model.VehicleStockTransferDetailsViewModel.Select(x => x.ItemCode).ToList();
-                var groupedItems = itemCodes
-                    .GroupBy(x => x)
-                    .Select(g => new
-                    {
-                        ItemCode = g.Key,
-                        Qty = g.Count()
-                    }).ToList();
-                foreach (var item in groupedItems)
-                {
-                    var outgoingTransaction = new PartsInventory
-                    {
-                        TransId = Guid.NewGuid().ToString(),
-                        ItemCode = item.ItemCode,
-                        VoucherNo = null!,
-                        TransType = "TO",
-                        BatchNo = "Batch 1",
-                        BatchTransQty = item.Qty,
-                        BatchOpeningQty = 0,
-                        BatchClosingQty = 0,
-                        TransDate = DateOnly.FromDateTime(DateTime.Now),
-                        DealerLocation = model.IssuingLocationCode,
-                        VendorCode = model.DealerCode,
-                        TotalRate = 100.00M,
-                        PurchaseRate = 110.00M,
-                        Potype = "",
-                        PostTransaction = 0,
-                        CreatedBy = userId,
-                        CreatedDate = DateTime.Now
-                    };
-                    var incomingTransaction = new PartsInventory
-                    {
-                        TransId = Guid.NewGuid().ToString(),
-                        ItemCode = item.ItemCode,
-                        VoucherNo = null!,
-                        TransType = "TI",
-                        BatchNo = "Batch 1",
-                        BatchTransQty = item.Qty,
-                        BatchOpeningQty = 0,
-                        BatchClosingQty = 0,
-                        TransDate = DateOnly.FromDateTime(DateTime.Now),
-                        DealerLocation = model.ReceivingLocationCode,
-                        VendorCode = model.DealerCode,
-                        TotalRate = 100.00M,
-                        PurchaseRate = 110.00M,
-                        Potype = "",
-                        PostTransaction = 0,
-                        CreatedBy = userId,
-                        CreatedDate = DateTime.Now
-                    };
-
-                    await _partInventoryService.UpdateOutgoing(outgoingTransaction);
-                    await _partInventoryService.UpdateIncoming(incomingTransaction);
-                }
                 await transaction.CommitAsync();
 
                 return header.Id;
@@ -160,7 +103,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
 
                 if (filter.ToDate.HasValue)
                 {
-                    query = query.Where(x => x.TransferDate <= filter.ToDate.Value);
+                    query = query.Where(x => x.TransferDate < filter.ToDate.Value.Date.AddDays(1));
                 }
 
                 if (!string.IsNullOrWhiteSpace(filter.IssuingLocation))
@@ -181,7 +124,18 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
                 if (!string.IsNullOrWhiteSpace(filter.Search))
                 {
                     var search = filter.Search.Trim().ToLower();
-                    query = query.Where(x => x.TransferNo.ToLower().Contains(search) || x.IssuingLocationCode.ToLower().Contains(search) || x.ReceivingLocationCode.ToLower().Contains(search) || (x.Remarks ?? "").ToLower().Contains(search));
+                    query = query.Where(x =>
+                        x.TransferNo.ToLower().Contains(search) ||
+                        x.IssuingLocationCode.ToLower().Contains(search) ||
+                        x.ReceivingLocationCode.ToLower().Contains(search) ||
+                        (x.Remarks ?? "").ToLower().Contains(search) ||
+                        _context.VehicleStockTransferDetails.Any(d =>
+                            d.TransferHeaderId == x.Id &&
+                            (d.ChassisNo.ToLower().Contains(search) ||
+                             d.ItemCode.ToLower().Contains(search) ||
+                             _context.ItemMasters.Any(item =>
+                                 item.Itemcode == d.ItemCode &&
+                                 item.Itemname.ToLower().Contains(search)))));
                 }
 
                 var result = await (
@@ -221,19 +175,49 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
                         ReceivingStaffName = rcEmp != null ? (rcEmp.FirstName + " " + rcEmp.LastName) : "",
                         TransferTotal = vh.TransferTotal,
                         Remarks = vh.Remarks,
+                        DealerCode = vh.DealerCode,
                         VehicleStockTransferDetailsViewModel =
-                            (from d in detailGroup
-                             join im in _context.ItemMasters
-                             on d.ItemCode equals im.Itemcode into itemInfo
-                             from im in itemInfo.DefaultIfEmpty()
-                             select new VehicleStockTransferDetailsWithChassisViewModel
-                             {
-                                 Id = d.Id,
-                                 ChassisNo = d.ChassisNo,
-                                 ItemCode = d.ItemCode,
-                                 ItemRate = d.ItemRate,
-                                 ModelName = im != null ? im.Itemname : ""
-                             }).ToList()
+                                (from d in detailGroup
+                                 join cd in _context.ChassisDetails
+                                     on d.ChassisNo equals cd.ChassisNo into chassisInfo
+                                 from cd in chassisInfo.DefaultIfEmpty()
+                                 join cbd in _context.ChassisBatteryDetails.Where(x =>
+                                         x.MotorOrderNo == 1 && x.BatteryOrderNo == 1 &&
+                                         x.ChargerOrderNo == 1 && x.ControllerOrderNo == 1 &&
+                                         x.ConverterOrderNo == 1)
+                                     on cd.ChassisNo equals cbd.ChassisNo into batteryInfo
+                                 from cbd in batteryInfo.DefaultIfEmpty()
+                                 join im in _context.ItemMasters
+                                     on d.ItemCode equals im.Itemcode into itemInfo
+                                 from im in itemInfo.DefaultIfEmpty()
+                                 join clr in _context.ColorMasters
+                                     on im.Colorcode equals clr.Colorcode into colourInfo
+                                 from clr in colourInfo.DefaultIfEmpty()
+                                 from vi in _context.VehicleInwards.Where(x =>
+                                         x.ChasisNo == d.ChassisNo && x.DealerCode == vh.DealerCode)
+                                     .OrderByDescending(x => x.Id).Take(1).DefaultIfEmpty()
+                                 select new VehicleStockTransferDetailsWithChassisViewModel
+                                 {
+                                     Id = d.Id,
+                                     ChassisNo = d.ChassisNo,
+                                     ItemCode = d.ItemCode,
+                                     ItemRate = d.ItemRate,
+                                     ModelName = im != null ? im.Itemname : "",
+                                     Colour = clr != null ? clr.Colorname : "",
+                                     MfgYear = vi != null ? vi.MfgYear : null,
+                                     KeyNo = vi != null ? vi.KeyNo : "",
+                                     BatteryMake = cbd != null ? cbd.BatteryMake : "",
+                                     BatteryCapacity = cbd != null ? cbd.BatteryCapacity : "",
+                                     BatteryNo = cbd != null ? cbd.BatteryNo : "",
+                                     Charger = cbd != null ? cbd.ChargerNo : "",
+                                     Convertor = cbd != null ? cbd.ConverterNo : "",
+                                     Controller = cbd != null ? cbd.ControllerNo : "",
+                                     MotorNo = cbd != null ? cbd.MotorNo : "",
+                                     FameII = d.FameIi,
+                                     Rate = d.ItemRate,
+                                     ItemAmount = d.ItemAmount,
+                                     Margin = d.Margin
+                                 }).ToList()
                     })
                     .ToListAsync();
 
@@ -288,6 +272,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
                         ReceivingStaffName = rcEmp != null ? rcEmp.FirstName + " " + rcEmp.LastName : "",
                         TransferTotal = vh.TransferTotal,
                         Remarks = vh.Remarks,
+                        DealerCode = vh.DealerCode,
                         VehicleStockTransferDetailsViewModel =
                         (
                             from d in detailGroup
@@ -346,84 +331,95 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
             }
         }
 
-        public async Task<List<VehicleStockExcelViewModel>> GetExcelReportData(DateTime? dateFrom, DateTime? dateTo, string? issuingLocation, string? receivingLocation, string? search)
+        public async Task<List<VehicleStockExcelViewModel>> GetExcelReportData(DateTime? dateFrom, DateTime? dateTo, string? issuingLocation, string? receivingLocation, string? search, string? dealerCode)
         {
             try
             {
-                var query = from d in _context.VehicleStockTransferDetails
+                var source = from d in _context.VehicleStockTransferDetails
 
                             join h in _context.VehicleStockTransferHeaders
                                 on d.TransferHeaderId equals h.Id
+                            select new { Detail = d, Header = h };
 
+                if (dateFrom.HasValue)
+                    source = source.Where(x => x.Header.TransferDate >= dateFrom.Value.Date);
+                if (dateTo.HasValue)
+                    source = source.Where(x => x.Header.TransferDate < dateTo.Value.Date.AddDays(1));
+                if (!string.IsNullOrWhiteSpace(issuingLocation))
+                    source = source.Where(x => x.Header.IssuingLocationCode == issuingLocation);
+                if (!string.IsNullOrWhiteSpace(receivingLocation))
+                    source = source.Where(x => x.Header.ReceivingLocationCode == receivingLocation);
+                if (!string.IsNullOrWhiteSpace(dealerCode))
+                    source = source.Where(x => x.Header.DealerCode == dealerCode);
+
+                var query = from row in source
                             join issueLoc in _context.LocationMasters
-                                on h.IssuingLocationCode equals issueLoc.Loccode into issueLocInfo
+                                on row.Header.IssuingLocationCode equals issueLoc.Loccode into issueLocInfo
                             from issueLoc in issueLocInfo.DefaultIfEmpty()
 
                             join receiveLoc in _context.LocationMasters
-                                on h.ReceivingLocationCode equals receiveLoc.Loccode into receiveLocInfo
+                                on row.Header.ReceivingLocationCode equals receiveLoc.Loccode into receiveLocInfo
                             from receiveLoc in receiveLocInfo.DefaultIfEmpty()
 
                             join issueEmp in _context.EmployeeMasters
-                                on h.IssuingStaffCode equals issueEmp.EmployeeCode into issueEmpInfo
+                                on row.Header.IssuingStaffCode equals issueEmp.EmployeeCode into issueEmpInfo
                             from issueEmp in issueEmpInfo.DefaultIfEmpty()
 
                             join receiveEmp in _context.EmployeeMasters
-                                on h.ReceivingStaffCode equals receiveEmp.EmployeeCode into receiveEmpInfo
+                                on row.Header.ReceivingStaffCode equals receiveEmp.EmployeeCode into receiveEmpInfo
                             from receiveEmp in receiveEmpInfo.DefaultIfEmpty()
 
                             join item in _context.ItemMasters
-                                on d.ItemCode equals item.Itemcode into itemInfo
+                                on row.Detail.ItemCode equals item.Itemcode into itemInfo
                             from item in itemInfo.DefaultIfEmpty()
 
                             join clr in _context.ColorMasters
                                 on item.Colorcode equals clr.Colorcode into clrInfo
                             from clr in clrInfo.DefaultIfEmpty()
 
-                            join vi in _context.VehicleInwards
-                                on d.ChassisNo equals vi.ChasisNo into vehicleInwardsInfo
-                            from vi in vehicleInwardsInfo.DefaultIfEmpty()
+                            join cbd in _context.ChassisBatteryDetails.Where(x =>
+                                    x.MotorOrderNo == 1 && x.BatteryOrderNo == 1 &&
+                                    x.ChargerOrderNo == 1 && x.ControllerOrderNo == 1 &&
+                                    x.ConverterOrderNo == 1)
+                                on row.Detail.ChassisNo equals cbd.ChassisNo into batteryInfo
+                            from cbd in batteryInfo.DefaultIfEmpty()
+
+                            from vi in _context.VehicleInwards.Where(x =>
+                                    x.ChasisNo == row.Detail.ChassisNo &&
+                                    x.DealerCode == row.Header.DealerCode)
+                                .OrderByDescending(x => x.Id).Take(1).DefaultIfEmpty()
 
                             select new VehicleStockExcelViewModel
                             {
-                                id = h.Id,
-                                TransferNo = h.TransferNo,
-                                TransferDate = h.TransferDate,
+                                id = row.Header.Id,
+                                DealerCode = row.Header.DealerCode,
+                                IssuingLocationCode = row.Header.IssuingLocationCode,
+                                ReceivingLocationCode = row.Header.ReceivingLocationCode,
+                                TransferNo = row.Header.TransferNo,
+                                TransferDate = row.Header.TransferDate,
+                                TransferTotal = row.Header.TransferTotal,
+                                Remarks = row.Header.Remarks,
                                 IssuingLocation = issueLoc != null ? issueLoc.Locname : string.Empty,
                                 ReceivingLocation = receiveLoc != null ? receiveLoc.Locname : string.Empty,
                                 IssuingStaff = issueEmp != null ? issueEmp.FirstName + " " + issueEmp.LastName : string.Empty,
                                 ReceivingStaff = receiveEmp != null ? receiveEmp.FirstName + " " + receiveEmp.LastName : string.Empty,
-                                ChassisNo = d.ChassisNo,
-                                ItemCode = d.ItemCode,
+                                ChassisNo = row.Detail.ChassisNo,
+                                ItemCode = row.Detail.ItemCode,
                                 ModelName = item != null ? item.Itemname : string.Empty,
                                 Colour = clr != null ? clr.Colorname : string.Empty,
                                 MfgYear = vi != null ? vi.MfgYear : null,
                                 KeyNo = vi != null ? vi.KeyNo : string.Empty,
-                                BatteryMake = vi != null ? vi.BatteryMake : string.Empty,
-                                BatteryNo = vi != null ? vi.BatteryNo : string.Empty,
-                                BatteryCapacity = vi != null ? vi.BatteryCapacity : string.Empty,
-                                Charger = vi != null ? vi.ChargerNo : string.Empty,
-                                Controller = vi != null ? vi.ControllerNo : string.Empty
+                                MotorNo = cbd != null ? cbd.MotorNo : string.Empty,
+                                BatteryMake = cbd != null ? cbd.BatteryMake : string.Empty,
+                                BatteryNo = cbd != null ? cbd.BatteryNo : string.Empty,
+                                BatteryCapacity = cbd != null ? cbd.BatteryCapacity : string.Empty,
+                                Charger = cbd != null ? cbd.ChargerNo : string.Empty,
+                                Controller = cbd != null ? cbd.ControllerNo : string.Empty,
+                                ItemRate = row.Detail.ItemRate,
+                                Margin = row.Detail.Margin,
+                                ItemAmount = row.Detail.ItemAmount,
+                                FameII = row.Detail.FameIi
                             };
-
-                if (dateFrom.HasValue)
-                {
-                    query = query.Where(x => x.TransferDate.Date >= dateFrom.Value.Date);
-                }
-
-                if (dateTo.HasValue)
-                {
-                    query = query.Where(x => x.TransferDate.Date <= dateTo.Value.Date);
-                }
-
-                if (!string.IsNullOrWhiteSpace(issuingLocation))
-                {
-                    query = query.Where(x => x.IssuingLocation.Contains(issuingLocation));
-                }
-
-                if (!string.IsNullOrWhiteSpace(receivingLocation))
-                {
-                    query = query.Where(x => x.ReceivingLocation.Contains(receivingLocation));
-                }
 
                 if (!string.IsNullOrWhiteSpace(search))
                 {
@@ -434,15 +430,14 @@ namespace DMS_BAPL_Data.Repositories.VehicleStockTransferRepo
                         (x.ChassisNo ?? "").ToLower().Contains(search) ||
                         (x.ModelName ?? "").ToLower().Contains(search) ||
                         (x.ItemCode ?? "").ToLower().Contains(search) ||
+                        (x.DealerCode ?? "").ToLower().Contains(search) ||
                         (x.IssuingLocation ?? "").ToLower().Contains(search) ||
                         (x.ReceivingLocation ?? "").ToLower().Contains(search) ||
                         (x.IssuingStaff ?? "").ToLower().Contains(search) ||
                         (x.ReceivingStaff ?? "").ToLower().Contains(search));
                 }
 
-                var result = await query.ToListAsync();
-
-                return result.GroupBy(x => x.id).Select(g => g.First()).ToList();
+                return await query.ToListAsync();
             }
             catch
             {

@@ -27,6 +27,7 @@ namespace DMS_BAPL_Data.Services.PrefixService
         Task<PagedResponse<NumberSequence>> IPrefixService.GetPrefixByPagedAsync(string? searchTerms, int pageIndex, int pageSize) => _prefixRepo.GetPrefixByPagedAsync(searchTerms, pageIndex, pageSize);
         Task<IEnumerable<NumberSequence>> IPrefixService.GetPrefixByDealerCode(String dealerCode) => _prefixRepo.GetPrefixByDealerCode(dealerCode);
         Task<NumberSequence> IPrefixService.GetPrefixByDealerCodeModuleName(string dealerCode, string moduleName) => _prefixRepo.GetPrefixByDealerCodeModuleName(dealerCode, moduleName);
+        Task<NumberSequence?> IPrefixService.GetNextAvailableCounterBillSequence(string dealerCode, string moduleName) => _prefixRepo.GetNextAvailableCounterBillSequence(dealerCode, moduleName);
         Task<int> IPrefixService.InsertPrefix(NumberSequenceViewModel numberSequenceViewModel) => _prefixRepo.InsertPrefix(numberSequenceViewModel);
         Task<int> IPrefixService.AddPrefixForDealers(NumberSequenceViewModel numberSequenceViewModel) => _prefixRepo.AddPrefixForDealers(numberSequenceViewModel);
         Task<int> IPrefixService.UpdateNextNumberByDealerByModule(string dealerCode, string moduleName) => _prefixRepo.UpdateNextNumberByDealerByModule(dealerCode, moduleName);
