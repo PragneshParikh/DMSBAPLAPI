@@ -5192,6 +5192,7 @@ public partial class BapldmsvadContext : DbContext
     public virtual DbSet<DmsVehicleWarranty> DmsVehicleWarranties { get; set; }
     public virtual DbSet<NewVehicleWarrantyOverride> NewVehicleWarrantyOverrides { get; set; }
     public virtual DbSet<DmsZeroHoursJobData> DmsZeroHoursJobData { get; set; }
+    public virtual DbSet<DmsExtendedWarrantyReport> DmsExtendedWarrantyReports { get; set; }
     public virtual DbSet<NewZeroHoursJobHeader> NewZeroHoursJobHeaders { get; set; }
     public virtual DbSet<NewZeroHoursJobDetail> NewZeroHoursJobDetails { get; set; }
 
@@ -10367,6 +10368,15 @@ public partial class BapldmsvadContext : DbContext
             entity.Property(e => e.Type).HasMaxLength(100);
             entity.Property(e => e.VehicleType).HasMaxLength(100);
         });
+
+        modelBuilder.Entity<DmsExtendedWarrantyReport>(entity =>
+        {
+            entity.ToTable("DMS_ExtendedWarrantyReport");
+
+            entity.HasKey(e => e.Id);
+          
+        });
+
 
         OnModelCreatingPartial(modelBuilder);
 
