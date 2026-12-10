@@ -16,6 +16,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? Search { get; set; }
         /// <summary>true when Search is a value picked from the type-ahead: exact match on ChassisNo / RegNo</summary>
         public bool Exact { get; set; }
+        /// <summary>API-enforced dealer scope for non-admin users.</summary>
+        public string? DealerCode { get; set; }
         public int Page { get; set; } = 1;
         public int PageSize { get; set; } = 50;
         /// <summary>grid column to sort on (whitelisted on the API); null = Job Date</summary>

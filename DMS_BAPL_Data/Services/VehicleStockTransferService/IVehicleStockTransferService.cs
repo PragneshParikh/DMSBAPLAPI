@@ -12,6 +12,6 @@ namespace DMS_BAPL_Data.Services.VehicleStockTransferService
         Task<int> CreateAsync(VehicleStockTransferCreateEditViewModel model);
         Task<List<VehicleStockTransferListVewModel>> GetVehicleStockTransfer(VehicleStockTransferFilterViewModel filter);
         Task<VehicleStockTransferListVewModel> GetVehicleTransferById(int id);
-        Task<byte[]> DownloadTransferExcel(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null);
+        Task<byte[]> DownloadTransferExcel(DateTime? dateFrom = null, DateTime? dateTo = null, string? issuingLocation = null, string? receivingLocation = null, string? search = null, string? dealerCode = null);
     }
 }

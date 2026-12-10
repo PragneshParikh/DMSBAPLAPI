@@ -1,0 +1,15 @@
+@baseUrl = http://localhost:5215
+@token = replace-with-a-valid-access-token
+
+### Get an item ledger for the signed-in dealer and a selected location
+GET {{baseUrl}}/api/inventory/GetItemLedger?fromDate=2026-01-01&toDate=2026-01-31&itemCode=PART-CODE&locationCode=LOCATION-CODE&locationDealerCode=DEALER-CODE&dealerCode=DEALER-CODE
+Authorization: Bearer {{token}}
+
+### Get all item movements in the date range for the signed-in dealer scope
+GET {{baseUrl}}/api/inventory/GetItemLedger?fromDate=2026-01-01&toDate=2026-01-31
+Authorization: Bearer {{token}}
+
+### Export all item movements in the authorized dealer scope (independent of ledger filters)
+GET {{baseUrl}}/api/inventory/GetItemLedgerExport
+Authorization: Bearer {{token}}
+

@@ -16,6 +16,9 @@ namespace DMS_BAPL_Data.Repositories.PartInventoryRepo
         Task<IEnumerable<object>> Get();
         Task<IEnumerable<object>> GetByItemCode(List<string> itemCode);
         Task<IEnumerable<object>> GetPartsByDealerAndDateRange(InventoryFilterViewModel inventoryFilterViewModel);
+        Task<IReadOnlyList<ItemLedgerEntryViewModel>> GetItemLedger(
+            ItemLedgerFilterViewModel filter,
+            CancellationToken cancellationToken);
 
     }
 }

@@ -21,7 +21,7 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
         Task<JcshReportPage> JobDataAsync(JcshJobDataQuery q, CancellationToken ct);
         Task<List<JcshDealerOption>> DealersAsync(CancellationToken ct);
         /// <summary>Type-ahead for the Service History box: chassis / reg numbers starting with what was typed.</summary>
-        Task<List<JcshSuggestion>> SuggestAsync(string? term, CancellationToken ct);
+        Task<List<JcshSuggestion>> SuggestAsync(string? term, CancellationToken ct, string? dealerCode = null);
         /// <summary>Vehicle History Card (JC-Print format) for the Service History search.</summary>
         Task<JcshHistoryCard> HistoryCardAsync(JcshServiceHistoryQuery q, CancellationToken ct);
         /// <summary>Writes all matching rows (all 63 source columns) to an .xlsx in <paramref name="output"/>; returns the row count.</summary>
@@ -100,19 +100,26 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
 
         private static (string Where, List<SqlParameter> Ps) ServiceHistoryFilter(JcshServiceHistoryQuery q)
         {
+            var dealerFilter = string.IsNullOrWhiteSpace(q.DealerCode)
+                ? string.Empty
+                : " AND DealerCode = @dealer";
+            var ps = new List<SqlParameter>();
+            if (!string.IsNullOrWhiteSpace(q.DealerCode))
+                ps.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = q.DealerCode.Trim() });
+
             if (q.Exact)
             {
                 // a value picked from the type-ahead: match the stored value exactly (it may contain characters the
                 // free-text search strips, e.g. "P6DEC,12CPEC020049"); equality also uses the ChassisNo / RegNo indexes
                 var v = (q.Search ?? "").Trim();
                 if (v.Length == 0 || v.Length > 30) throw new ArgumentException("Choose a Chassis No or Registration No.");
-                return ("WHERE (ChassisNo = @v OR RegNo = @v)",
-                        new List<SqlParameter> { new("@v", SqlDbType.NVarChar, 30) { Value = v } });
+                ps.Add(new SqlParameter("@v", SqlDbType.NVarChar, 30) { Value = v });
+                return ($"WHERE (ChassisNo = @v OR RegNo = @v){dealerFilter}", ps);
             }
             var s = NormalizeSearch(q.Search);
             // prefix match: uses IX_..._ChassisNo / IX_..._RegNo (index seek), only letters/digits so no LIKE wildcards
-            return ("WHERE (ChassisNo LIKE @s + '%' OR RegNo LIKE @s + '%')",
-                    new List<SqlParameter> { new("@s", SqlDbType.NVarChar, 30) { Value = s } });
+            ps.Add(new SqlParameter("@s", SqlDbType.NVarChar, 30) { Value = s });
+            return ($"WHERE (ChassisNo LIKE @s + '%' OR RegNo LIKE @s + '%'){dealerFilter}", ps);
         }
 
         private static (string Where, List<SqlParameter> Ps) JobDataFilter(JcshJobDataQuery q)
@@ -235,12 +242,15 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
             if (chassis.Count > 0)
             {
                 var names = chassis.Select((_, i) => "@c" + i).ToList();
+                var dealerFilter = string.IsNullOrWhiteSpace(q.DealerCode) ? string.Empty : " AND h.DealerCode = @dealer";
                 var sql = "SELECT d.ChassisNo, h.InvoiceNo, h.SaleBillNo, h.SaleDate, h.BookingId, d.Colour, h.DealerCode, dm.Compname " +
                           "FROM dbo.VehicleSaleBillDetails d JOIN dbo.VehicleSaleBillHeader h ON h.Id = d.VehicleSaleBillId " +
                           "LEFT JOIN dbo.DealerMaster dm ON dm.Dealercode = h.DealerCode " +
-                          $"WHERE h.IsDeleted = 0 AND d.ChassisNo IN ({string.Join(", ", names)}) ORDER BY h.SaleDate DESC, h.Id DESC;";
+                          $"WHERE h.IsDeleted = 0 AND d.ChassisNo IN ({string.Join(", ", names)}){dealerFilter} ORDER BY h.SaleDate DESC, h.Id DESC;";
                 await using var cmd = new SqlCommand(sql, con) { CommandTimeout = 60 };
                 for (var i = 0; i < chassis.Count; i++) cmd.Parameters.Add(new SqlParameter(names[i], SqlDbType.NVarChar, 50) { Value = chassis[i] });
+                if (!string.IsNullOrWhiteSpace(q.DealerCode))
+                    cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = q.DealerCode.Trim() });
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 await using var rd = await cmd.ExecuteReaderAsync(ct);
                 while (await rd.ReadAsync(ct))
@@ -351,7 +361,7 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
         ///   1. TOP 10 distinct values from the index alone (stream aggregate, stops after 10)
         ///   2. details (reg / chassis, model, dealer, jobs, last job date) for just those 10 values.
         /// </summary>
-        public async Task<List<JcshSuggestion>> SuggestAsync(string? term, CancellationToken ct)
+        public async Task<List<JcshSuggestion>> SuggestAsync(string? term, CancellationToken ct, string? dealerCode = null)
         {
             var s = new string((term ?? "").Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
             if (s.Length < 2) return new List<JcshSuggestion>();
@@ -360,16 +370,19 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
             var result = new List<JcshSuggestion>();
             await using var con = NewConnection();
             await con.OpenAsync(ct);
+            var dealerFilter = string.IsNullOrWhiteSpace(dealerCode) ? string.Empty : " AND DealerCode = @dealer";
             foreach (var (col, other, kind) in new[] { ("ChassisNo", "RegNo", "Chassis No"), ("RegNo", "ChassisNo", "Reg No") })
             {
                 var isReg = col == "RegNo";
                 var values = new List<string>();
                 await using (var cmd = new SqlCommand(
-                    $"SELECT TOP (@n) {col} FROM {Table} WHERE {col} LIKE @s + '%' GROUP BY {col} ORDER BY {col};", con) { CommandTimeout = 30 })
+                    $"SELECT TOP (@n) {col} FROM {Table} WHERE {col} LIKE @s + '%' {dealerFilter} GROUP BY {col} ORDER BY {col};", con) { CommandTimeout = 30 })
                 {
                     // Reg No: read extra, then drop values that are not registration numbers (chassis no / junk typed in)
                     cmd.Parameters.Add("@n", SqlDbType.Int).Value = isReg ? SuggestPerKind * 4 : SuggestPerKind;
                     cmd.Parameters.Add("@s", SqlDbType.NVarChar, 30).Value = s;
+                    if (!string.IsNullOrWhiteSpace(dealerCode))
+                        cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = dealerCode.Trim() });
                     await using var rd = await cmd.ExecuteReaderAsync(ct);
                     while (await rd.ReadAsync(ct))
                     {
@@ -385,9 +398,11 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
                 var names = values.Select((_, i) => "@v" + i).ToList();
                 await using (var cmd = new SqlCommand(
                     $"SELECT {col}, {other}, MAX(Model), MAX(DealerCode), COUNT(*), MAX(JobDate) FROM {Table} " +
-                    $"WHERE {col} IN ({string.Join(", ", names)}) GROUP BY {col}, {other};", con) { CommandTimeout = 30 })
+                    $"WHERE {col} IN ({string.Join(", ", names)}){dealerFilter} GROUP BY {col}, {other};", con) { CommandTimeout = 30 })
                 {
                     for (var i = 0; i < values.Count; i++) cmd.Parameters.Add(names[i], SqlDbType.NVarChar, 30).Value = values[i];
+                    if (!string.IsNullOrWhiteSpace(dealerCode))
+                        cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = dealerCode.Trim() });
                     await using var rd = await cmd.ExecuteReaderAsync(ct);
                     while (await rd.ReadAsync(ct))
                         rows.Add((rd.GetString(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetString(2),

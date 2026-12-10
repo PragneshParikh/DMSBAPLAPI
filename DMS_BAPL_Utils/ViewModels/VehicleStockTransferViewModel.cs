@@ -56,6 +56,7 @@ namespace DMS_BAPL_Utils.ViewModels
     public class VehicleStockTransferListVewModel
     {
         public int? Id { get; set; }
+        public string? DealerCode { get; set; }
         public string TransferNo { get; set; }
         public DateTime TransferDate { get; set; }
         public string IssuingLocationCode { get; set; }
@@ -107,8 +108,13 @@ namespace DMS_BAPL_Utils.ViewModels
     public class VehicleStockExcelViewModel
     {
         public int? id { get; set; }
+        public string? DealerCode { get; set; }
+        public string? IssuingLocationCode { get; set; }
+        public string? ReceivingLocationCode { get; set; }
         public string TransferNo { get; set; }
         public DateTime TransferDate { get; set; }
+        public decimal TransferTotal { get; set; }
+        public string? Remarks { get; set; }
         public string? IssuingLocation { get; set; }
         public string? ReceivingLocation { get; set; }
         public string? IssuingStaff { get; set; }
@@ -124,6 +130,11 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? BatteryCapacity { get; set; }
         public string? Charger {  get; set; }
         public string? Controller { get; set; }
+        public decimal ItemRate { get; set; }
+        public decimal? Margin { get; set; }
+        public decimal? ItemAmount { get; set; }
+        public decimal? FameII { get; set; }
+        public string? MotorNo { get; set; }
 
     }
 

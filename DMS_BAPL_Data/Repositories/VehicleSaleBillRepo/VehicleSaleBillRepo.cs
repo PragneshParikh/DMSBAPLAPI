@@ -39,6 +39,21 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
             _prefixRepo = prefixRepo;
         }
 
+        private async Task<(string Code, string Name)> ResolveDealerLocationAsync(string dealerCode, string? location)
+        {
+            if (string.IsNullOrWhiteSpace(location))
+                return (string.Empty, string.Empty);
+
+            var resolvedLocation = await _context.LocationMasters
+                .Where(x => x.Dealercode == dealerCode &&
+                            (x.Loccode == location || x.Locname == location))
+                .Select(x => new { x.Loccode, x.Locname })
+                .FirstOrDefaultAsync();
+
+            return resolvedLocation == null
+                ? (location, location)
+                : (resolvedLocation.Loccode, resolvedLocation.Locname);
+        }
 
         public async Task<VehicleSaleBillHeader?> GetByIdAsync(int id)
         {
@@ -314,6 +329,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                     // Cogxim-imported bills never moved stock in this DMS, so deleting one must not add stock back.
                     if (data.Status == "Invoiced" && data.BillFrom != CogximBillFromTag)
                     {
+                        var (_, inventoryLocation) = await ResolveDealerLocationAsync(data.DealerCode, data.Location);
                         var chassisNos = data.VehicleSaleBillDetails.Select(d => d.ChassisNo).ToList();
                         var vehicleItemCodes = await _context.ChassisDetails.Where(v => v.ChassisNo != null && chassisNos.Contains(v.ChassisNo)).Select(v => v.ItemCode).ToListAsync();
                         var groupedItems = vehicleItemCodes.GroupBy(x => x).Select(g => new
@@ -362,10 +378,12 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                             await _partInventoryService.UpdateIncoming(new PartsInventory
                             {
                                 ItemCode = item.ItemCode,
+                                VoucherNo = data.SaleBillNo,
                                 TransType = "SD",
                                 BatchTransQty = item.Qty,
                                 VendorCode = data.DealerCode,
-                                DealerLocation = data.Location,
+                                DealerLocation = inventoryLocation,
+                                Potype = "VEHICLE_SALE_REVERSAL",
                                 CreatedBy = userId,
                                 CreatedDate = DateTime.Now
                             });
@@ -1005,8 +1023,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                 var userId = GetUserInfoFromToken.GetUserIdFromToken(_contextAccessor.HttpContext);
                 if (saleBill == null)
                     return 0;
-
-                saleBill.SaleDate = DateTime.Now;
+                var (locationCode, inventoryLocation) = await ResolveDealerLocationAsync(saleBill.DealerCode, saleBill.Location);
 
                 // Get all chassis numbers
                 var chassisNos = saleBill.VehicleSaleBillDetails
@@ -1026,6 +1043,88 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                         Qty = g.Count()
                     }).ToList();
 
+                if (groupedItems.Count == 0)
+                    throw new InvalidOperationException("The sale bill has no chassis to invoice.");
+
+                var latestVehicleInwardIds = await _context.VehicleInwards
+                    .Where(x => x.DealerCode == saleBill.DealerCode)
+                    .GroupBy(x => new { x.ChasisNo, x.DealerCode })
+                    .Select(g => g
+                        .OrderByDescending(x => x.CreatedDate)
+                        .Select(x => x.Id)
+                        .First())
+                    .ToListAsync();
+
+                var eligibleChassis = await (
+                    from vi in _context.VehicleInwards
+                    join ch in _context.ChassisDetails on vi.ChasisNo equals ch.ChassisNo
+                    join li in _context.LotinspectionHeaders on vi.InvoiceNo equals li.InvoiceNo
+                    where latestVehicleInwardIds.Contains(vi.Id)
+                          && vi.DealerCode == saleBill.DealerCode
+                          && ch.LocationCode == locationCode
+                          && ch.SaleDate == null
+                          && ch.ItemCode != null
+                          && li.IsLotInspected == true
+                    select new { ch.ItemCode, ch.ChassisNo }
+                ).Distinct().ToListAsync();
+
+                var eligibleChassisNumbers = eligibleChassis
+                    .Select(x => x.ChassisNo)
+                    .ToHashSet();
+                var unavailableChassis = chassisNos
+                    .Where(chassisNo => !eligibleChassisNumbers.Contains(chassisNo))
+                    .Distinct()
+                    .ToList();
+                if (unavailableChassis.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"These chassis are no longer active at this dealer/location: {string.Join(", ", unavailableChassis)}");
+                }
+
+                var availableChassisByItem = eligibleChassis
+                    .GroupBy(x => x.ItemCode)
+                    .ToDictionary(
+                        group => group.Key,
+                        group => group.Select(x => x.ChassisNo).Distinct().Count());
+
+                foreach (var item in groupedItems)
+                {
+                    var availableChassis = availableChassisByItem.TryGetValue(item.ItemCode, out var count)
+                        ? count
+                        : 0;
+                    if (availableChassis < item.Qty)
+                    {
+                        throw new InvalidOperationException(
+                            $"Insufficient active chassis stock for item {item.ItemCode} at location {inventoryLocation}. " +
+                            $"Available: {availableChassis}, Required: {item.Qty}");
+                    }
+
+                    var lastBatch = await _context.PartsInventories
+                        .Where(x => x.ItemCode == item.ItemCode &&
+                                    x.VendorCode == saleBill.DealerCode &&
+                                    x.DealerLocation == inventoryLocation)
+                        .OrderByDescending(x => x.Id)
+                        .FirstOrDefaultAsync();
+                    var ledgerStock = lastBatch?.BatchClosingQty ?? 0;
+                    var missingLedgerStock = availableChassis - ledgerStock;
+
+                    if (missingLedgerStock > 0)
+                    {
+                        await _partInventoryService.UpdateIncoming(new PartsInventory
+                        {
+                            ItemCode = item.ItemCode,
+                            VoucherNo = saleBill.SaleBillNo,
+                            TransType = "P",
+                            BatchTransQty = missingLedgerStock,
+                            VendorCode = saleBill.DealerCode,
+                            DealerLocation = inventoryLocation,
+                            Potype = "VEHICLE_STOCK_RECONCILIATION",
+                            CreatedBy = userId,
+                            CreatedDate = DateTime.Now
+                        });
+                        await _context.SaveChangesAsync();
+                    }
+                }
 
                 //  REDUCE STOCK
                 foreach (var item in groupedItems)
@@ -1034,18 +1133,18 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                     {
                         TransId = Guid.NewGuid().ToString(),
                         ItemCode = item.ItemCode,
-                        VoucherNo = null!,
+                        VoucherNo = saleBill.SaleBillNo,
                         TransType = "S",
                         BatchNo = "Batch 1",
                         BatchTransQty = item.Qty,
                         BatchOpeningQty = 0,
                         BatchClosingQty = 0,
                         TransDate = DateOnly.FromDateTime(DateTime.Now),
-                        DealerLocation = saleBill?.Location,
+                        DealerLocation = inventoryLocation,
                         VendorCode = saleBill.DealerCode,
                         TotalRate = 100.00M,
                         PurchaseRate = 110.00M,
-                        Potype = saleBill?.CustomerType,
+                        Potype = "VEHICLE_SALE",
                         PostTransaction = 0,
                         CreatedBy = userId,
                         CreatedDate = DateTime.Now
@@ -1053,6 +1152,8 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
 
                     await _partInventoryService.UpdateOutgoing(stockTransaction);
                 }
+
+                saleBill.SaleDate = DateTime.Now;
 
 
 

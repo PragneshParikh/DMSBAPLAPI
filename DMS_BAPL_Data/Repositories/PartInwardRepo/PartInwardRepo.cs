@@ -102,7 +102,7 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
                         TotalRate = g.Sum(x => x.ItemRate * x.ItemQty),
                         PurchaseRate = g.First().ItemRate,
 
-                        Potype = partsInwardDetailsViewModel.POType,
+                        Potype = $"PARTS_INWARD:{partsInwardDetailsViewModel.POType}",
                         PostTransaction = 0,
 
                         CreatedBy = partsInwardDetailsViewModel.UpdatedBy,

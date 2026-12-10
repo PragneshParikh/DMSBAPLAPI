@@ -21,22 +21,33 @@ namespace DMS_BAPL_Api.Controllers
         [HttpPost("save")]
         public async Task<IActionResult> Save([FromBody] CounterBillViewModel model)
         {
-            var userName = GetUserInfoFromToken.GetUserIdFromToken(_contextAccessor.HttpContext);
-            if (!GetUserInfoFromToken.GetUserGroup(_contextAccessor.HttpContext))
+            try
             {
-                var tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(_contextAccessor.HttpContext);
-                if (string.IsNullOrWhiteSpace(tokenDealerCode))
-                    return Forbid();
-                model.Header.DealerCode = tokenDealerCode;
-            }
-            var id = await _counterBillService.SaveCounterBillAsync(model, userName);
+                var userName = GetUserInfoFromToken.GetUserIdFromToken(_contextAccessor.HttpContext);
+                if (!GetUserInfoFromToken.GetUserGroup(_contextAccessor.HttpContext))
+                {
+                    var tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(_contextAccessor.HttpContext);
+                    if (string.IsNullOrWhiteSpace(tokenDealerCode))
+                        return Forbid();
+                    model.Header.DealerCode = tokenDealerCode;
+                }
+                var id = await _counterBillService.SaveCounterBillAsync(model, userName);
 
-            return Ok(new
+                return Ok(new
+                {
+                    Success = true,
+                    CounterBillId = id,
+                    Message = "Counter Bill Saved Successfully"
+                });
+            }
+            catch (InvalidOperationException ex)
             {
-                Success = true,
-                CounterBillId = id,
-                Message = "Counter Bill Saved Successfully"
-            });
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = ex.Message
+                });
+            }
         }
 
         [HttpPut("update")]

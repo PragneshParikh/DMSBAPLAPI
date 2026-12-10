@@ -74,6 +74,46 @@ namespace DMS_BAPL_Data.Repositories.PrefixRepo
                 .FirstOrDefaultAsync();
         }
 
+        public async Task<NumberSequence?> GetNextAvailableCounterBillSequence(string dealerCode, string moduleName)
+        {
+            var sequence = await _context.NumberSequences
+                .FirstOrDefaultAsync(x => x.DealerCode == dealerCode && x.SequenceName == moduleName);
+
+            if (sequence == null)
+                return null;
+
+            int digitCount = sequence.SequenceCode.Count(character => character == '#');
+            if (digitCount == 0)
+                throw new InvalidOperationException("The Counter Bill prefix must include a number mask.");
+
+            if (sequence.Increment <= 0)
+                throw new InvalidOperationException("The Counter Bill prefix increment must be greater than zero.");
+
+            string mask = new('#', digitCount);
+            bool sequenceAdvanced = false;
+
+            while (true)
+            {
+                string candidate = sequence.SequenceCode.Replace(
+                    mask,
+                    sequence.NextNo.ToString().PadLeft(digitCount, '0'));
+
+                bool alreadyUsed = await _context.CounterBillHeaders
+                    .AnyAsync(header => header.BillNo == candidate);
+
+                if (!alreadyUsed)
+                    break;
+
+                sequence.NextNo += sequence.Increment;
+                sequenceAdvanced = true;
+            }
+
+            if (sequenceAdvanced)
+                await _context.SaveChangesAsync();
+
+            return sequence;
+        }
+
         public async Task<NumberSequence?> GetActiveSequenceByDealerAndModule(string dealerCode, string moduleName)
         {
             return await _context.NumberSequences

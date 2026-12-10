@@ -80,10 +80,12 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                     await _partInventoryService.UpdateOutgoing(new PartsInventory
                     {
                         ItemCode = item.PartCode,
+                        VoucherNo = header.BillNo,
                         TransType = "S",
                         BatchTransQty = item.Qty,
                         DealerLocation = model.Header.LocCode,
                         VendorCode = model.Header.DealerCode,
+                        Potype = "COUNTERBILL",
                         CreatedBy = userName,
                         CreatedDate = DateTime.Now
                     });
@@ -226,9 +228,12 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                             new PartsInventory
                             {
                                 ItemCode = partCode,
+                                VoucherNo = model.Header.BillNo,
                                 TransType = "S",
                                 BatchTransQty = (int)difference,
                                 VendorCode = model.Header.DealerCode,
+                                DealerLocation = model.Header.LocCode,
+                                Potype = "COUNTERBILL",
                                 CreatedBy = userName,
                                 CreatedDate = DateTime.Now
                             });
@@ -240,9 +245,12 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                             new PartsInventory
                             {
                                 ItemCode = partCode,
+                                VoucherNo = model.Header.BillNo,
                                 TransType = "TI",
                                 BatchTransQty = (int)Math.Abs(difference),
                                 VendorCode = model.Header.DealerCode,
+                                DealerLocation = model.Header.LocCode,
+                                Potype = "COUNTERBILL",
                                 CreatedBy = userName,
                                 CreatedDate = DateTime.Now
                             });
@@ -470,10 +478,12 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                         new PartsInventory
                         {
                             ItemCode = detail.PartCode,
+                            VoucherNo = header.BillNo,
                             TransType = "TI",
                             BatchTransQty = (int)detail.Qty,
                             DealerLocation = header.LocCode,
                             VendorCode = header.DealerCode,
+                            Potype = "COUNTERBILL",
                             CreatedBy = userName,
                             CreatedDate = DateTime.Now
                         });

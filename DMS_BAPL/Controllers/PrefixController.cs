@@ -106,7 +106,9 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var sequence = await _prefixService.GetPrefixByDealerCodeModuleName(dealerCode, moduleName);
+                var sequence = string.Equals(moduleName, "counter_bill", StringComparison.OrdinalIgnoreCase)
+                    ? await _prefixService.GetNextAvailableCounterBillSequence(dealerCode, moduleName)
+                    : await _prefixService.GetPrefixByDealerCodeModuleName(dealerCode, moduleName);
 
                 if (sequence == null)
                     return NotFound("Sequence not found");
