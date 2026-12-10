@@ -55,30 +55,16 @@ namespace DMSBAPLAPI.Controllers
         private async Task<Dictionary<string, string>> BuildDealerLookupAsync()
         {
             var lookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var dealers = await _context.DealerMasters.AsNoTracking().ToListAsync();
-            if (dealers.Count == 0) return lookup;
-
-            var props = typeof(DealerMaster).GetProperties();
-            var nameProp = props.FirstOrDefault(p =>
-                p.Name.Equals("DealerName", StringComparison.OrdinalIgnoreCase) ||
-                p.Name.Equals("Name", StringComparison.OrdinalIgnoreCase) ||
-                p.Name.Equals("CompanyName", StringComparison.OrdinalIgnoreCase));
-
-            var codeProp = props.FirstOrDefault(p =>
-                p.Name.Equals("DealerCode", StringComparison.OrdinalIgnoreCase) ||
-                p.Name.Equals("Code", StringComparison.OrdinalIgnoreCase) ||
-                p.Name.Equals("CustomerCode", StringComparison.OrdinalIgnoreCase));
-
-            if (nameProp == null || codeProp == null) return lookup;
+            var dealers = await _context.DealerMasters.AsNoTracking()
+                .Select(d => new { d.Compname, d.Dealercode })
+                .ToListAsync();
 
             foreach (var d in dealers)
             {
-                var name = nameProp.GetValue(d)?.ToString()?.Trim();
-                var code = codeProp.GetValue(d)?.ToString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(code) && !lookup.ContainsKey(name))
-                {
-                    lookup[name] = code;
-                }
+                var name = d.Compname?.Trim();
+                var code = d.Dealercode?.Trim();
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(code))
+                    lookup.TryAdd(name, code);
             }
 
             return lookup;
