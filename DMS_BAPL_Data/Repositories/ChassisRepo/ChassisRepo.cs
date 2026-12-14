@@ -229,7 +229,8 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                 }
             ).FirstOrDefaultAsync();
 
-            if (row == null) return null;   
+            //if (row == null) return null;
+            if (row == null) return await GetDmsSaleAsync(chassisNumber);
 
             // ---------- 2) OEM model id ----------
             int oemModelId = 0;
@@ -297,6 +298,11 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                 row.StateName,
                 row.CityName,
 
+                City = row.CityName,
+                State = row.StateName,
+                Address1 = row.Address,
+                Pin = row.Pincode,
+
                 row.ModelName,
                 row.ColourName,
                 row.RegisterNo,
@@ -324,6 +330,47 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
             };
         }
 
+        private async Task<object> GetDmsSaleAsync(string chassisNumber)
+        {
+            var s = await _context.DmsVehicleSales.AsNoTracking()
+                .Where(x => x.ChassisNo == chassisNumber)
+                .OrderByDescending(x => x.InvoiceDate)
+                .FirstOrDefaultAsync();
+
+            if (s == null) return null;
+
+            var oemName = (s.OEMModel ?? "").Trim().ToLower();
+            var oemModelId = await _context.OemmodelMasters
+                .Where(o => o.ModelName.Trim().ToLower() == oemName)
+                .Select(o => o.Id)
+                .FirstOrDefaultAsync();
+
+            return new
+            {
+                s.ChassisNo,
+                SaleDate = s.InvoiceDate,
+                s.DealerCode,
+                s.InvoiceNo,
+                CustomerName = s.SoldTo,
+                MobileNo = s.CusMob,
+                CustomerEmail = s.PartyEmail,
+                s.Address1,
+                s.Address2,
+                s.City,
+                s.State,
+                s.Pin,
+                ModelName = s.ItemModel,
+                s.MotorNo,
+                BatteryNumber = s.Battery,
+                s.ChargerNo,
+                s.ControllerNo,
+                ConverterNo = s.Converter,
+                s.BatteryMake,
+                s.BatteryCapacity,
+                BatteryChemestry = s.BatteryChemical,
+                OemModelId = oemModelId
+            };
+        }
         public async Task<object> SearchGlobalChassisListAsync(string term)
         {
             term = (term ?? "").Trim();
