@@ -193,6 +193,9 @@ namespace DMSBAPLAPI.Controllers
         {
             if (rows.Count == 0) return;
 
+            if (rows.Any(r => string.IsNullOrWhiteSpace(r.DealerCode) || string.IsNullOrWhiteSpace(r.UniqueId)))
+                throw new InvalidOperationException("DealerCode or UniqueId cannot be empty.");
+
             var table = new DataTable();
             table.Columns.Add("CompName", typeof(string));
             table.Columns.Add("DealerCode", typeof(string));
@@ -292,18 +295,57 @@ namespace DMSBAPLAPI.Controllers
                 );
             }
 
-            var connString = _context.Database.GetConnectionString();
-            using var bulk = new SqlBulkCopy(connString)
+            //var connString = _context.Database.GetConnectionString();
+            //using var bulk = new SqlBulkCopy(connString)
+            //{
+            //    DestinationTableName = "dbo.DMS_ZeroHoursJobData",
+            //    BatchSize = 5000,
+            //    BulkCopyTimeout = 300
+            //};
+
+            //foreach (DataColumn col in table.Columns)
+            //    bulk.ColumnMappings.Add(col.ColumnName, col.ColumnName);
+
+            //await bulk.WriteToServerAsync(table);
+            var cols = table.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToList();
+            var all = string.Join(",", cols);
+            var set = string.Join(",", cols
+                .Except(new[] { "DealerCode", "UniqueId", "CreatedDate", "CreatedBy" })
+                .Select(c => $"t.{c} = s.{c}"));
+            const string match = "t.DealerCode = s.DealerCode AND t.UniqueId = s.UniqueId";
+            var src = "(SELECT *, ROW_NUMBER() OVER (PARTITION BY DealerCode, UniqueId " +
+                      "ORDER BY DocDate DESC) AS rn FROM #Stage)";
+
+            using var conn = new SqlConnection(_context.Database.GetConnectionString());
+            await conn.OpenAsync();
+            using var tx = conn.BeginTransaction();
+
+            using var cmd = new SqlCommand(
+                $"SELECT TOP 0 {all} INTO #Stage FROM dbo.DMS_ZeroHoursJobData;", conn, tx);
+            cmd.CommandTimeout = 300;
+            await cmd.ExecuteNonQueryAsync();
+
+            using (var bulk = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, tx))
             {
-                DestinationTableName = "dbo.DMS_ZeroHoursJobData",
-                BatchSize = 5000,
-                BulkCopyTimeout = 300
-            };
+                bulk.DestinationTableName = "#Stage";
+                bulk.BulkCopyTimeout = 300;
+                foreach (var c in cols) bulk.ColumnMappings.Add(c, c);
+                await bulk.WriteToServerAsync(table);
+            }
 
-            foreach (DataColumn col in table.Columns)
-                bulk.ColumnMappings.Add(col.ColumnName, col.ColumnName);
+            cmd.CommandText = $@"
+                UPDATE t SET {set}
+                FROM dbo.DMS_ZeroHoursJobData t
+                JOIN {src} s ON {match} AND s.rn = 1;
 
-            await bulk.WriteToServerAsync(table);
+                INSERT INTO dbo.DMS_ZeroHoursJobData ({all})
+                SELECT {all} FROM {src} s
+                WHERE s.rn = 1
+                  AND NOT EXISTS (SELECT 1 FROM dbo.DMS_ZeroHoursJobData t WHERE {match});
+
+                DROP TABLE #Stage;";
+            await cmd.ExecuteNonQueryAsync();
+            tx.Commit();
         }
 
         //[HttpGet("list")]
@@ -632,7 +674,7 @@ namespace DMSBAPLAPI.Controllers
             "Labour hours", "Parts", "Accessory", "Oil", "Labour", "Outside Work", "Total W/O Tax",
             "GST_Amnt", "IGST_Amnt", "Net Total", "In Time", "Close Time", "Close Date",
             "Copn_No", "sale_date", "Battery_SerialNo1", "Battery_SerialNo2", "Battery_SerialNo3",
-            "Battery_SerialNo4", "BatterySerialNo5", "Battery_SerialNo6", "IndividualAH_Battery1",
+            "Battery_SerialNo4", "Battery_SerialNo5", "Battery_SerialNo6", "IndividualAH_Battery1",
             "IndividualAH_Battery2", "IndividualAH_Battery3", "IndividualAH_Battery4",
             "IndividualAH_Battery5", "IndividualAH_Battery6", "Charger No", "Controller No",
             "Converter", "Create Through", "Zone Name", "UniqueId", "Dealer Type"

@@ -252,9 +252,39 @@ namespace DMSBAPLAPI.Controllers
                 var user = User?.Identity?.Name ?? "System";
                 var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
 
+                //async Task FlushBatchAsync()
+                //{
+                //    if (batch.Count == 0) return;
+                //    await _context.DmsDealerInvoiceReports.AddRangeAsync(batch);
+                //    await _context.SaveChangesAsync();
+                //    _context.ChangeTracker.Clear();
+                //    totalImported += batch.Count;
+                //    batch.Clear();
+                //}
+
+                var replaced = new HashSet<(string?, string?, string?, string?, DateTime?)>();
+                _context.Database.SetCommandTimeout(300);
+                await using var tx = await _context.Database.BeginTransactionAsync();
+
                 async Task FlushBatchAsync()
                 {
                     if (batch.Count == 0) return;
+
+                    var keys = batch
+                        .Select(x => (x.DealerCode, x.LocationCode, x.BillNo, x.Type, x.Date))
+                        .Distinct();
+
+                    foreach (var k in keys)
+                    {
+                        if (!replaced.Add(k)) continue;
+                        var (dc, loc, bill, type, date) = k;
+
+                        await _context.DmsDealerInvoiceReports
+                            .Where(x => x.DealerCode == dc && x.LocationCode == loc &&
+                                        x.BillNo == bill && x.Type == type && x.Date == date)
+                            .ExecuteDeleteAsync();
+                    }
+
                     await _context.DmsDealerInvoiceReports.AddRangeAsync(batch);
                     await _context.SaveChangesAsync();
                     _context.ChangeTracker.Clear();
@@ -423,6 +453,7 @@ namespace DMSBAPLAPI.Controllers
                         await FlushBatchAsync();
                     }
                 }
+                await tx.CommitAsync();
 
                 return Ok(new { message = $"{totalImported} records imported successfully." });
             }
