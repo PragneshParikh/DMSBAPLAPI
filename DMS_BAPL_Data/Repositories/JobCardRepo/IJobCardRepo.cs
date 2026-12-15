@@ -18,7 +18,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         Task<List<ServiceHeadViewModel>> GetServiceHead(int jobTypeId);
         Task<List<ServiceTypeViewModel>> GetServiceType(int serviceHeadId);
         Task<List<JobSourceViewModel>> GetJobSource();
-        Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId);
+        Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId, bool useServiceHistoryVehicle = false);
         Task<List<PdichecklistMaster>> GetPdichecklist(int oemModelId);
         Task<List<JobCardlistDetailsViewModel>> GetJobCardListViewAsync(JobCardSearchVM search);
         Task<int> InsertJobCardinfoDetails(JobCardDetailsViewModel jobCardDetails, string userId);

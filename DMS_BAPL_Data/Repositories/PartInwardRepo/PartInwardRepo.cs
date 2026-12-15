@@ -189,6 +189,20 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
                 };
             }
 
+            var isWorkshopLoc = await _context.LocationMasters
+                .AnyAsync(l => l.Loccode == partsInwardViewModel.loc_code
+                && l.Dealercode == partsInwardViewModel.dealer_code
+                && l.Locareaidno == 2);
+
+            if (!isWorkshopLoc)
+            {
+                return new
+                {
+                    Success = false,
+                    Message = $"Location {partsInwardViewModel.loc_code} is not a workshop location for dealer {partsInwardViewModel.dealer_code}. Please send a workshop location code (e.g. {partsInwardViewModel.dealer_code}W1)."
+                };
+            }
+
             var entity = new PartsInward
             {
                 DealerCode = partsInwardViewModel.dealer_code,

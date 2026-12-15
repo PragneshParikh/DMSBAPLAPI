@@ -307,7 +307,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         // Method: GetAllInspectedLotChassisAsync
         // Method: GetAllInspectedLotChassisAsync
-        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId)
+        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false)
         {
             try
             {
@@ -684,7 +684,87 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 .Select(x => x.ChassisNumber.Trim().ToUpper())
                         );
 
-                        var dmsSalesQuery = _context.DmsVehicleSales
+                    if (useServiceHistoryVehicle)
+                    {
+                        var citiesList = await _context.Cities.AsNoTracking().ToListAsync();
+                        var statesList = await _context.States.AsNoTracking().ToListAsync();
+
+                        var serviceHistoryQuery =
+                            from v in _context.ChassisDetails.AsNoTracking()
+                            where v.ChassisNo != null && v.ChassisNo.Trim() != ""
+
+                            join lm in _context.LedgerMasters.AsNoTracking()
+                                on v.LedgerId equals lm.Id into lmGroup
+                            from lm in lmGroup.DefaultIfEmpty()
+
+                            let cleanChassis = v.ChassisNo!.Trim()
+                            let vc = _context.ChassisBatteryDetails.AsNoTracking()
+                                .Where(x => x.ChassisNo == cleanChassis)
+                                .OrderByDescending(x => x.Id)
+                                .FirstOrDefault()
+
+                            let existingJob = _context.JobCardHeaders.AsNoTracking()
+                                .Where(j => j.Chassisno == cleanChassis && j.IsDelete != true)
+                                .OrderByDescending(j => j.CreatedDate)
+                                .FirstOrDefault()
+
+                            select new
+                            {
+                                v,
+                                lm,
+                                cleanChassis,
+                                vc,
+                                existingJob
+                            };
+
+                        var serviceHistoryRows = await serviceHistoryQuery.ToListAsync();
+
+                        return serviceHistoryRows.Select(x =>
+                        {
+                            var cityName = x.lm?.City.HasValue == true
+                                ? (citiesList.FirstOrDefault(c => c.CityId == x.lm!.City.Value)?.CityName ?? x.lm!.City.Value.ToString())
+                                : null;
+
+                            var stateName = x.lm?.State.HasValue == true
+                                ? (statesList.FirstOrDefault(s => s.StateId == x.lm!.State.Value)?.StateName ?? x.lm!.State.Value.ToString())
+                                : null;
+
+                            return new LotInspectionChassisVM
+                            {
+                                InvoiceNo = null,
+                                ChassisNumber = x.cleanChassis,
+                                CustomerLedgerId = x.lm != null ? x.lm.Id : 0,
+                                CustomerName = x.lm != null ? x.lm.LedgerName : null,
+                                CustomerMobile = x.lm != null ? x.lm.MobileNumber : null,
+                                CustomerAltMobile = x.lm != null ? x.lm.AlternateMobileNo : null,
+                                CustomerEmail = x.lm != null ? x.lm.EMail : null,
+                                Address1 = x.lm != null ? x.lm.Address : null,
+                                Address2 = null,
+                                City = cityName,
+                                State = stateName,
+                                Pin = x.lm != null ? x.lm.Pin : null,
+
+                                SaleDate = x.v.SaleDate,
+                                ModelName = !string.IsNullOrWhiteSpace(x.v.ItemName) ? x.v.ItemName.Trim() : null,
+                                RegisterNo = !string.IsNullOrWhiteSpace(x.v.RegNo) ? x.v.RegNo.Trim() : null,
+                                InwardType = "B2C",
+                                VehiclePrevkms = x.existingJob != null ? x.existingJob.Vehiclekms : null,
+
+                                BatteryNumber = x.vc != null ? x.vc.BatteryNo : null,
+                                ChargerNumber = x.vc != null ? x.vc.ChargerNo : null,
+                                ControllerNo = x.vc != null ? x.vc.ControllerNo : null,
+                                ConverterNo = x.vc != null ? x.vc.ConverterNo : null,
+                                BatteryMake = x.vc != null ? x.vc.BatteryMake : null,
+                                BatteryCapacity = x.vc != null ? x.vc.BatteryCapacity : null,
+                                BatteryChemestry = x.vc != null ? x.vc.BatteryChemical : null,
+                                MotorNo = x.vc != null ? x.vc.MotorNo : null,
+
+                                oemModelId = 0
+                            };
+                        }).ToList();
+                    }
+
+                    var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
 
@@ -755,6 +835,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     //        oemModelId = o != null ? o.Id : 0
                     //    }
                     //).ToListAsync();
+
+
 
                     var dmsSalesRows = await (
                                         from s in dmsSalesQuery
@@ -1240,6 +1322,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         {
             try
             {
+                var allowedDealerCodes = new[] { "CUS0435", "CUS0487" };
                 var query =
                     from jh in _context.JobCardHeaders
 
@@ -1283,6 +1366,16 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     on jh.Id equals fr.JobCardHeaderId into ffirJoin
                     from fr in ffirJoin.DefaultIfEmpty()
 
+                        // 1. Only Job Cards created through this system ("Portal")
+                        // 2. Restrict strictly to BM Enterprise and Aashirwad Motors
+                        // 3. Workshop location only (LocAreaIdNo == 2) when location is mapped
+
+                    where jh.IsDelete != true
+                       && jh.CreationSource == "Portal"
+                       && jh.DealerCode != null
+                       && allowedDealerCodes.Contains(jh.DealerCode)
+                       && (loc == null || loc.Locareaidno == 2)
+
                     select new
                     {
                         jh,
@@ -1299,6 +1392,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     };
 
                 // Dealer Filter
+                //if (!string.IsNullOrWhiteSpace(search.DealerCode))
+                //{
+                //    query = query.Where(x => x.jh.DealerCode == search.DealerCode);
+                //}
                 if (!string.IsNullOrWhiteSpace(search.DealerCode))
                 {
                     query = query.Where(x => x.jh.DealerCode == search.DealerCode);
@@ -1448,6 +1545,12 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             RegisterNo = x.c.RegisterNo,
                             ChassisNo = x.c.ChassisNo,
                             ModelName = x.c.ModelName,
+                            Email = x.c.Email,
+                            Address1 = x.c.Address1,
+                            Address2 = x.c.Address2,
+                            City = x.c.City,
+                            State = x.c.State,
+                            Pin = x.c.Pin,
                             CustomerLedgerId = x.c.CustomerLedgerId,
                             CustomerName = x.c.CustomerName,
                             CustomerMobile = x.c.CustomerMobile,
