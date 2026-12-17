@@ -2662,6 +2662,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
             {
                 var query =
                     from vi in _context.VehicleInwards.AsNoTracking()
+                    where vi.IsAccepted == true
                     join dm in _context.DealerMasters.AsNoTracking()
                         on vi.DealerCode equals dm.Dealercode into dmJoin
                     from dm in dmJoin.DefaultIfEmpty()

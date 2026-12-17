@@ -102,14 +102,44 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
 
+        //[HttpPost("report")]
+        //[ProducesResponseType(typeof(VehicleDispatchReportResponse), StatusCodes.Status200OK)]
+        //public async Task<IActionResult> Report([FromBody] VehicleDispatchReportFilter filter)
+        //{
+        //    var denied = Guard();
+        //    if (denied != null) return denied;
+        //    try
+        //    {
+        //        return Ok(await _service.GetReportAsync(filter));
+        //    }
+        //    catch (Exception ex)
+        //    {
+        //        _logger.LogError(ex, "Vehicle dispatch report failed");
+        //        return StatusCode(500, new { success = false, message = "Could not load the report: " + ex.GetBaseException().Message });
+        //    }
+        //}
+
         [HttpPost("report")]
         [ProducesResponseType(typeof(VehicleDispatchReportResponse), StatusCodes.Status200OK)]
         public async Task<IActionResult> Report([FromBody] VehicleDispatchReportFilter filter)
         {
-            var denied = Guard();
-            if (denied != null) return denied;
+            if (User?.Identity?.IsAuthenticated != true) return Unauthorized();
             try
             {
+                filter ??= new VehicleDispatchReportFilter();
+                if (!IsSuperAdmin())
+                {
+                    var dealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext)
+                        ?? User?.Claims.FirstOrDefault(c =>
+                            c.Type.Equals("DealerCode", StringComparison.OrdinalIgnoreCase) ||
+                            c.Type.Equals("dealer_code", StringComparison.OrdinalIgnoreCase))?.Value;
+
+                    if (string.IsNullOrWhiteSpace(dealerCode))
+                        return Forbid();
+
+                    filter.DealerCode = dealerCode.Trim();
+                }
+
                 return Ok(await _service.GetReportAsync(filter));
             }
             catch (Exception ex)

@@ -71,7 +71,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<VehicleInward>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<IEnumerable<VehicleInward>>> GetVehicleByStatus([FromQuery] bool status, string dealerCode)
+        public async Task<ActionResult<IEnumerable<VehicleInward>>> GetVehicleByStatus([FromQuery] bool status, string dealerCode = "")
         {
             try
             {
@@ -79,6 +79,9 @@ namespace DMS_BAPL_Api.Controllers
 
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
+
+                if (IsSuperAdmin())
+                    dealerCode = "";
 
                 var vehicleInward = await _vehicleInwardService.GetVehicleByStatus(dealerCode, status);
 
@@ -220,6 +223,47 @@ namespace DMS_BAPL_Api.Controllers
 
         private bool IsSuperAdmin() => User?.Claims.Any(c => c.Type == ClaimTypes.Role && c.Value.Equals("superadmin", StringComparison.OrdinalIgnoreCase)) == true;
 
+        //[HttpPost("DeleteInvoice")]
+        //[ProducesResponseType(StatusCodes.Status200OK)]
+        //[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        //[ProducesResponseType(StatusCodes.Status403Forbidden)]
+        //public async Task<IActionResult> DeleteInvoice([FromQuery] string invoiceNo)
+        //{
+        //    try
+        //    {
+        //        string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+
+        //        if (string.IsNullOrEmpty(userId))
+        //            return Unauthorized("User not authorized");
+
+        //        if (!IsSuperAdmin())
+        //            return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse
+        //            {
+        //                Valid = false,
+        //                Description = "Only SuperAdmin can delete a dispatch invoice.",
+        //                Value = new List<ApiResponseValue>()
+        //            });
+
+        //        var result = await _vehicleInwardService.DeleteInvoice(invoiceNo, userId);
+        //        return Ok(result);
+        //    }
+        //    catch (Exception ex)
+        //    {
+        //        _logger.LogError(ex, "Error occurred while deleting invoice {InvoiceNo}", invoiceNo);
+        //        throw;
+        //    }
+        //}
+
+        private bool IsAdminOrSuperAdmin()
+        {
+            var roles = User?.Claims
+                .Where(c => c.Type == ClaimTypes.Role || c.Type.Equals("role", StringComparison.OrdinalIgnoreCase))
+                .Select(c => c.Value.Trim().ToLowerInvariant())
+                .ToList() ?? new List<string>();
+
+            return roles.Contains("superadmin") || roles.Contains("admin") || roles.Contains("administrator");
+        }
+
         [HttpPost("DeleteInvoice")]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -233,11 +277,11 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                if (!IsSuperAdmin())
+                if (!IsAdminOrSuperAdmin())
                     return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse
                     {
                         Valid = false,
-                        Description = "Only SuperAdmin can delete a dispatch invoice.",
+                        Description = "Only Admin or SuperAdmin can delete a dispatch invoice.",
                         Value = new List<ApiResponseValue>()
                     });
 
