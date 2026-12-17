@@ -92,20 +92,40 @@ namespace DMS_BAPL_Data.Services.EmailService
             };
         }
 
-        public async Task SendEmailAsync(string toEmail, string subject, string htmlMessage)
+        public Task SendEmailAsync(string toEmail, string subject, string htmlMessage) =>
+            SendEmailAsync([toEmail], Array.Empty<string>(), subject, htmlMessage, CancellationToken.None);
+
+        public async Task SendEmailAsync(
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
+            string subject,
+            string htmlMessage,
+            CancellationToken cancellationToken)
         {
-            var cfg = await GetActiveConfigAsync(CancellationToken.None);
+            var toRecipients = NormalizeRecipients(toEmails);
+            if (toRecipients.Length == 0)
+                throw new ArgumentException("At least one valid To address is required.", nameof(toEmails));
+            var toSet = toRecipients.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var ccRecipients = NormalizeRecipients(ccEmails)
+                .Where(address => !toSet.Contains(address))
+                .ToArray();
+            var cfg = await GetActiveConfigAsync(cancellationToken);
 
             if (string.Equals(cfg.Provider, "Graph", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(cfg.TenantId))
             {
-                await SendViaGraphAsync(cfg, toEmail, subject, htmlMessage, null, null, CancellationToken.None);
+                await SendViaGraphAsync(
+                    cfg, toRecipients, ccRecipients, subject, htmlMessage, null, null, cancellationToken);
                 return;
             }
 
-            var email = CreateMessage(cfg.SenderAddress ?? _config["Email:From"]!, toEmail, subject);
+            var email = CreateMessage(
+                cfg.SenderAddress ?? _config["Email:From"]!,
+                toRecipients,
+                ccRecipients,
+                subject);
             email.Body = new TextPart(MimeKit.Text.TextFormat.Html) { Text = htmlMessage };
-            await SendSmtpAsync(cfg, email, CancellationToken.None);
+            await SendSmtpAsync(cfg, email, cancellationToken);
         }
 
         public async Task SendEmailWithPdfAttachmentAsync(
@@ -122,11 +142,16 @@ namespace DMS_BAPL_Data.Services.EmailService
                 && !string.IsNullOrWhiteSpace(cfg.TenantId))
             {
                 await SendViaGraphAsync(
-                    cfg, toEmail, subject, htmlMessage, attachmentBytes, attachmentName, cancellationToken);
+                    cfg, [toEmail], Array.Empty<string>(), subject, htmlMessage,
+                    attachmentBytes, attachmentName, cancellationToken);
                 return;
             }
 
-            var email = CreateMessage(cfg.SenderAddress ?? _config["Email:From"]!, toEmail, subject);
+            var email = CreateMessage(
+                cfg.SenderAddress ?? _config["Email:From"]!,
+                [toEmail],
+                Array.Empty<string>(),
+                subject);
             var builder = new BodyBuilder { HtmlBody = htmlMessage };
             builder.Attachments.Add(attachmentName, attachmentBytes, new ContentType("application", "pdf"));
             email.Body = builder.ToMessageBody();
@@ -136,7 +161,8 @@ namespace DMS_BAPL_Data.Services.EmailService
 
         private async Task SendViaGraphAsync(
             ActiveEmailConfig cfg,
-            string toEmail,
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
             string subject,
             string htmlMessage,
             byte[]? attachmentBytes,
@@ -167,7 +193,14 @@ namespace DMS_BAPL_Data.Services.EmailService
                 {
                     subject,
                     body = new { contentType = "HTML", content = htmlMessage },
-                    toRecipients = new[] { new { emailAddress = new { address = toEmail } } },
+                    toRecipients = toEmails.Select(address => new
+                    {
+                        emailAddress = new { address }
+                    }),
+                    ccRecipients = ccEmails.Select(address => new
+                    {
+                        emailAddress = new { address }
+                    }),
                     attachments
                 },
                 saveToSentItems = true
@@ -190,14 +223,28 @@ namespace DMS_BAPL_Data.Services.EmailService
             }
         }
 
-        private static MimeMessage CreateMessage(string fromEmail, string toEmail, string subject)
+        private static MimeMessage CreateMessage(
+            string fromEmail,
+            IEnumerable<string> toEmails,
+            IEnumerable<string> ccEmails,
+            string subject)
         {
             var email = new MimeMessage();
             email.From.Add(MailboxAddress.Parse(fromEmail));
-            email.To.Add(MailboxAddress.Parse(toEmail));
+            foreach (var address in toEmails)
+                email.To.Add(MailboxAddress.Parse(address));
+            foreach (var address in ccEmails)
+                email.Cc.Add(MailboxAddress.Parse(address));
             email.Subject = subject;
             return email;
         }
+
+        private static string[] NormalizeRecipients(IEnumerable<string> recipients) =>
+            recipients
+                .Where(address => !string.IsNullOrWhiteSpace(address))
+                .Select(address => address.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
 
         private static async Task SendSmtpAsync(ActiveEmailConfig cfg, MimeMessage email, CancellationToken cancellationToken)
         {

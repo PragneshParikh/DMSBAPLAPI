@@ -11,6 +11,8 @@ using DMS_BAPL_Data.Services.EbwInvoiceService;
 using DMS_BAPL_Data.Services.MenuRightsService;
 using DMS_BAPL_Data.Services.PartDispatchService;
 using DMS_BAPL_Data.Services.PartDispWarrantyService;
+using DMS_BAPL_Data.Services.SupportTickets;
+using DMS_BAPL_Data.Services.ApplicationPermissions;
 using DMS_BAPL_Utils.Helpers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
@@ -135,6 +137,9 @@ builder.Services.AddDbContext<DMS_BAPL_Data.JobCardScanner.JobCardScannerDbConte
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
     .AddEntityFrameworkStores<BAPLdbIdentityContext>()
     .AddDefaultTokenProviders();
+builder.Services.AddScoped<ISupportTicketRepository, SupportTicketRepository>();
+builder.Services.AddScoped<ISupportTicketService, SupportTicketService>();
+builder.Services.AddScoped<IApplicationPermissionService, ApplicationPermissionService>();
 builder.Services.AddScoped<IPartDispWarrantyRepo, PartDispWarrantyRepo>();
 builder.Services.AddScoped<IPartDispWarrantyService, PartDispWarrantyService>();
 builder.Services.AddScoped<IPartDispatchRepo, PartDispatchRepo>();

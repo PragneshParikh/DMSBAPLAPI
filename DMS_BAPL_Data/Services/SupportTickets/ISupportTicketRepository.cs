@@ -1,0 +1,127 @@
+using DMS_BAPL_Data.DBModels;
+
+namespace DMS_BAPL_Data.Services.SupportTickets;
+
+public interface ISupportTicketRepository
+{
+    Task<DealerMaster?> GetDealerAsync(string dealerCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<LocationMaster>> GetLocationsAsync(string dealerCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketCategoryMaster>> GetCategoriesAsync(
+        bool activeOnly,
+        CancellationToken cancellationToken);
+    Task<SupportTicketCategoryMaster?> GetCategoryByIdAsync(int id, CancellationToken cancellationToken);
+    Task<SupportTicketSubcategoryMaster?> GetSubcategoryByIdAsync(int id, CancellationToken cancellationToken);
+    Task<bool> CategoryNameExistsAsync(string name, int? excludingId, CancellationToken cancellationToken);
+    Task<bool> SubcategoryNameExistsAsync(
+        int categoryId,
+        string name,
+        int? excludingId,
+        CancellationToken cancellationToken);
+    Task AddCategoryAsync(SupportTicketCategoryMaster category, CancellationToken cancellationToken);
+    Task UpdateCategoryAsync(
+        SupportTicketCategoryMaster category,
+        string previousName,
+        CancellationToken cancellationToken);
+    Task AddSubcategoryAsync(SupportTicketSubcategoryMaster subcategory, CancellationToken cancellationToken);
+    Task UpdateSubcategoryAsync(SupportTicketSubcategoryMaster subcategory, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketAssignableUser>> GetAssignableUsersAsync(CancellationToken cancellationToken);
+    Task<string?> GetAdminDepartmentScopeAsync(string userId, CancellationToken cancellationToken);
+    Task<SupportTicketAssignmentOptionsData> GetAssignmentOptionsAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetHierarchyCcEmailsAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetHierarchyPrimaryEmailsAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetSupportAdminEmailsAsync(
+        string teamName,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetVpEmailsAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken);
+    Task<bool> IsAssignableUserAsync(string userId, CancellationToken cancellationToken);
+    Task<SupportTicket> CreateAsync(
+        SupportTicket ticket,
+        IReadOnlyList<SupportTicketAttachment> attachments,
+        string creatorDisplayName,
+        CancellationToken cancellationToken);
+    Task<(IReadOnlyList<SupportTicketViewData> Tickets, int TotalCount)> GetPageAsync(
+        bool isAdmin,
+        string? adminDepartmentScope,
+        string? dealerCode,
+        string? filterDealerCode,
+        string? status,
+        string userId,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken);
+    Task<SupportTicketViewData?> GetTicketAsync(
+        Guid ticketId,
+        string userId,
+        CancellationToken cancellationToken);
+    Task<SupportTicketViewData?> GetScopedTicketAsync(
+        Guid ticketId,
+        string userId,
+        bool isAdmin,
+        string? adminDepartmentScope,
+        string? dealerCode,
+        CancellationToken cancellationToken);
+    Task<SupportTicketApprovalRequest?> GetPendingApprovalAsync(
+        Guid ticketId,
+        CancellationToken cancellationToken);
+    Task AddApprovalRequestAsync(
+        SupportTicket ticket,
+        SupportTicketApprovalRequest request,
+        SupportTicketHistory history,
+        CancellationToken cancellationToken);
+    Task UpdateApprovalRequestAsync(
+        SupportTicket ticket,
+        SupportTicketApprovalRequest request,
+        SupportTicketHistory history,
+        CancellationToken cancellationToken);
+    Task<int> GetUnreadCountAsync(
+        string userId,
+        string? adminDepartmentScope,
+        CancellationToken cancellationToken);
+    Task<SupportTicketAttachment?> GetAttachmentAsync(Guid ticketId, Guid attachmentId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketHistory>> GetHistoryAsync(Guid ticketId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketAttachment>> GetAttachmentsAsync(Guid ticketId, CancellationToken cancellationToken);
+    Task UpdateAsync(
+        SupportTicket ticket,
+        IReadOnlyList<SupportTicketHistory> history,
+        CancellationToken cancellationToken);
+    Task MarkReadAsync(Guid ticketId, string userId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketEmailRoute>> GetRoutesAsync(CancellationToken cancellationToken);
+    Task ReplaceRouteAsync(
+        string category,
+        string teamName,
+        IReadOnlyList<string> emails,
+        string updatedByUserId,
+        CancellationToken cancellationToken);
+    Task NormalizeOpenTicketAssignmentsAsync(CancellationToken cancellationToken);
+}
+
+public sealed record SupportTicketViewData(
+    SupportTicket Ticket,
+    SupportTicketAssignableUser? AssignedUser,
+    IReadOnlyList<SupportTicketAttachment> Attachments,
+    IReadOnlyList<SupportTicketHistory> History,
+    SupportTicketApprovalRequest? Approval,
+    bool HasUnreadUpdates,
+    int UnreadActivityCount);
+
+public sealed record SupportTicketAssignableUser(
+    ApplicationUser User,
+    string DisplayName,
+    string? PhoneNumber,
+    string RoleName,
+    string? Email,
+    int HierarchyOrder = int.MaxValue);
+
+public sealed record SupportTicketAssignmentOptionsData(
+    string DepartmentName,
+    IReadOnlyList<string> ZoneNames,
+    IReadOnlyList<SupportTicketAssignableUser> Users,
+    bool HasHierarchyMapping);

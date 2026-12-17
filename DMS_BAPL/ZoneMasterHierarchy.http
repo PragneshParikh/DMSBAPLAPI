@@ -1,0 +1,6 @@
+@baseUrl = http://localhost:5215
+@token = replace-with-a-valid-jwt
+
+### Get active Zone Master rows grouped by ticket hierarchy zone
+GET {{baseUrl}}/api/ZoneMaster/GetHierarchyZones
+Authorization: Bearer {{token}}

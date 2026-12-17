@@ -12,4 +12,10 @@ namespace DMS_BAPL_Utils.ViewModels
         public string Zone { get; set; }
         public bool? IsActive { get; set; } = true;
     }
+
+    public class HierarchyZoneOptionViewModel
+    {
+        public string Zone { get; set; } = string.Empty;
+        public List<int> ZoneMasterIds { get; set; } = new();
+    }
 }
