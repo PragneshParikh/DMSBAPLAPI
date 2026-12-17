@@ -123,12 +123,14 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
                 UpdatedDate = DateTime.Now,
                 MappedZones = existing?.MappedZones ?? string.Empty,
                 MappedZoneIds = existing?.MappedZoneIds ?? string.Empty,
+                MappedZoneMasterIds = existing?.MappedZoneMasterIds ?? string.Empty,
                 MappedEmployeeIds = existing?.MappedEmployeeIds,
                 MappedEmployees = existing?.MappedEmployees,
                 Pincode = payload.Pincode ?? existing?.Pincode,
                 DealerCode = existing?.DealerCode,
                 LocationCode = existing?.LocationCode,
                 Department = payload.Department ?? existing?.Department,
+                DesignationId = existing?.DesignationId,
                 ProfileId = existing?.ProfileId,
                 EmployeeCode = !string.IsNullOrWhiteSpace(existing?.EmployeeCode)
                                 ? existing!.EmployeeCode
@@ -212,12 +214,14 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
                 UpdatedDate = DateTime.Now,
                 MappedZones = existing.MappedZones ?? string.Empty,
                 MappedZoneIds = existing.MappedZoneIds ?? string.Empty,
+                MappedZoneMasterIds = existing.MappedZoneMasterIds ?? string.Empty,
                 MappedEmployeeIds = existing.MappedEmployeeIds,
                 MappedEmployees = existing.MappedEmployees,
                 Pincode = payload.Pincode ?? existing.Pincode,
                 DealerCode = existing.DealerCode,
                 LocationCode = existing.LocationCode,
                 Department = payload.Department ?? existing.Department,
+                DesignationId = existing.DesignationId,
                 ProfileId = existing.ProfileId,
                 EmployeeCode = existing.EmployeeCode,
                 Email = existing.Email,
@@ -268,7 +272,21 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
 
         public async Task<BgEmployeeMaster?> GetById(int id)
         {
-            try { return await _repo.GetById(id); }
+            try
+            {
+                var employee = await _repo.GetById(id);
+                if (employee is null)
+                    return null;
+                var acting = await _repo.GetActingManager(id);
+                if (acting is not null)
+                {
+                    employee.ActingManagerEmployeeId = acting.DelegateEmployeeId;
+                    employee.ActingManagerName = acting.DelegateName;
+                    employee.ActingManagerEffectiveFrom = acting.EffectiveFrom;
+                    employee.ActingManagerEffectiveUntil = acting.EffectiveUntil;
+                }
+                return employee;
+            }
             catch { throw; }
         }
 
@@ -281,6 +299,10 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
             try
             {
                 model.EmailId = model.EmailId?.Trim().ToLowerInvariant();
+                if (!model.DesignationId.HasValue ||
+                    !await _repo.IsActiveDesignationForDepartment(model.Department, model.DesignationId.Value))
+                    throw new InvalidOperationException("The selected designation is not active in the selected department.");
+
                 var existingEmployee = await _repo.GetByEmail(model.EmailId);
                 if (existingEmployee != null)
                     throw new InvalidOperationException("An employee with this email already exists.");
@@ -306,6 +328,12 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
 
                 if (model.RoleMappings?.Any() == true)
                     await _repo.SaveRoleMappings(savedEmployee.Id, model.RoleMappings);
+                await _repo.SaveActingManager(
+                    savedEmployee.Id,
+                    model.ActingManagerEmployeeId,
+                    model.ActingManagerEffectiveFrom,
+                    model.ActingManagerEffectiveUntil,
+                    model.CreatedBy ?? "admin");
 
                 // 26.11.2026 - login creation used to fail silently (only Console.WriteLine), so the
                 // employee was saved without an AspNetUsers row and could never log in.
@@ -329,6 +357,10 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
         {
             try
             {
+                if (!model.DesignationId.HasValue ||
+                    !await _repo.IsActiveDesignationForDepartment(model.Department, model.DesignationId.Value))
+                    throw new InvalidOperationException("The selected designation is not active in the selected department.");
+
                 var entity = MapToEntity(model);
                 entity.UpdatedBy = model.UpdatedBy ?? "admin";
                 entity.UpdatedDate = DateTime.Now;
@@ -340,6 +372,15 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
                     await UnassignConflictingDealers(model.DealerCode, excludeEmployeeId: model.Id);
 
                 await _repo.SaveRoleMappings(model.Id, model.RoleMappings ?? new List<RoleMappingDto>());
+                if (result > 0)
+                {
+                    await _repo.SaveActingManager(
+                        model.Id,
+                        model.ActingManagerEmployeeId,
+                        model.ActingManagerEffectiveFrom,
+                        model.ActingManagerEffectiveUntil,
+                        model.UpdatedBy ?? "admin");
+                }
 
                 // 26.11.2026 - Update never touched the login: an employee saved without a login (or whose
                 // login creation failed) could never sign in, and a changed password was never applied.
@@ -455,12 +496,29 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
                 ReportingTo = model.ReportingTo,
                 IsActive = model.IsActive,
                 Department = model.Department,
+                DesignationId = model.DesignationId
+                    ?? throw new InvalidOperationException("DesignationId is required."),
+                PayrollCode = model.PayrollCode,
+                DateOfAnniversary = model.DateOfAnniversary,
+                PANNo = model.PANNo,
+                Qualification = model.Qualification,
+                LedgerCode = model.LedgerCode,
+                MethodOfPayment = model.MethodOfPayment,
+                BankName = model.BankName,
+                IFSCCode = model.IFSCCode,
+                MICRCode = model.MICRCode,
+                AccountNo = model.AccountNo,
+                LoginRequired = model.LoginRequired,
+                DateOfExit = model.DateOfExit,
+                BaseLocation = model.BaseLocation,
+                ZoneCode = model.ZoneCode,
                 ProfileId = model.ProfileId,
                 EmailId = model.EmailId,
                 Email = model.Email,
                 Password = model.Password,
                 MappedZones = model.MappedZones,
                 MappedZoneIds = model.MappedZoneIds,
+                MappedZoneMasterIds = model.MappedZoneMasterIds,
                 MappedEmployeeIds = model.MappedEmployeeIds,
                 MappedEmployees = model.MappedEmployees,
                 ProfileImage = model.ProfileImage,
@@ -525,8 +583,21 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
         public Task<IEnumerable<AssignedDealerInfo>> GetAssignedDealerCodes(int excludeEmployeeId)
             => _repo.GetAssignedDealerCodes(excludeEmployeeId);
 
-        public Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView()
-            => _repo.GetEmployeeListView();
+        public async Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView()
+        {
+            var employees = await _repo.GetEmployeeListView();
+            foreach (var employee in employees)
+            {
+                var acting = await _repo.GetActingManager(employee.Id);
+                if (acting is null)
+                    continue;
+                employee.ActingManagerEmployeeId = acting.DelegateEmployeeId;
+                employee.ActingManagerName = acting.DelegateName;
+                employee.ActingManagerEffectiveFrom = acting.EffectiveFrom;
+                employee.ActingManagerEffectiveUntil = acting.EffectiveUntil;
+            }
+            return employees;
+        }
 
         // =====================================================
         // EXCEL EXPORT

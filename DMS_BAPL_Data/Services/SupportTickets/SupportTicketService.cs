@@ -1,0 +1,1345 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Services.EmailService;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace DMS_BAPL_Data.Services.SupportTickets;
+
+public sealed class SupportTicketService(
+    ISupportTicketRepository repository,
+    IEmailService emailService,
+    IWebHostEnvironment environment,
+    IConfiguration configuration,
+    ILogger<SupportTicketService> logger) : ISupportTicketService
+{
+    private const long MaxFileBytes = 25 * 1024 * 1024;
+    private const long MaxTotalFileBytes = 50 * 1024 * 1024;
+
+    private static readonly IReadOnlyDictionary<string, (string ContentType, string[] AllowedTypes)> FileTypes =
+        new Dictionary<string, (string, string[])>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".jpg"] = ("image/jpeg", ["image/jpeg"]),
+            [".jpeg"] = ("image/jpeg", ["image/jpeg"]),
+            [".png"] = ("image/png", ["image/png"]),
+            [".gif"] = ("image/gif", ["image/gif"]),
+            [".webp"] = ("image/webp", ["image/webp"]),
+            [".pdf"] = ("application/pdf", ["application/pdf"]),
+            [".doc"] = ("application/msword", ["application/msword"]),
+            [".docx"] = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]),
+            [".xls"] = ("application/vnd.ms-excel", ["application/vnd.ms-excel"]),
+            [".xlsx"] = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]),
+            [".txt"] = ("text/plain", ["text/plain"]),
+            [".rtf"] = ("application/rtf", ["application/rtf", "text/rtf"]),
+            [".mp4"] = ("video/mp4", ["video/mp4"]),
+            [".m4v"] = ("video/x-m4v", ["video/x-m4v", "video/mp4"]),
+            [".mov"] = ("video/quicktime", ["video/quicktime"]),
+            [".avi"] = ("video/x-msvideo", ["video/x-msvideo", "video/avi"]),
+            [".mkv"] = ("video/x-matroska", ["video/x-matroska"]),
+            [".webm"] = ("video/webm", ["video/webm"])
+        };
+
+    public async Task<SupportTicketLookupsDto> GetLookupsAsync(
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        SupportTicketDealerDto? dealerDto = null;
+        IReadOnlyList<SupportTicketLocationDto> locations = Array.Empty<SupportTicketLocationDto>();
+        var isSupportAgent = !isAdmin &&
+            await repository.IsAssignableUserAsync(userId, cancellationToken);
+        if (!isAdmin && !isSupportAgent)
+        {
+            if (string.IsNullOrWhiteSpace(dealerCode))
+                throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
+            var dealer = await repository.GetDealerAsync(dealerCode, cancellationToken)
+                ?? throw new KeyNotFoundException("The authenticated dealer was not found or is inactive.");
+            dealerDto = new SupportTicketDealerDto(
+                dealer.Dealercode,
+                dealer.Compname,
+                dealer.Contactperson,
+                dealer.Mobile,
+                dealer.Email);
+            locations = (await repository.GetLocationsAsync(dealer.Dealercode, cancellationToken))
+                .Select(location => new SupportTicketLocationDto(
+                    location.Loccode,
+                    location.Locname,
+                    location.Locareaidno == 1 ? "Showroom" : "Workshop",
+                    location.City,
+                    location.Contpername1,
+                    location.Contpermob1 ?? location.Mobileno))
+                .ToArray();
+        }
+
+        var categories = (await repository.GetCategoriesAsync(true, cancellationToken))
+            .Where(category => category.Subcategories.Count > 0)
+            .Select(MapCategoryLookup)
+            .ToArray();
+        return new SupportTicketLookupsDto(
+            dealerDto,
+            locations,
+            categories,
+            SupportTicketCatalog.Priorities,
+            SupportTicketCatalog.Statuses,
+            isSupportAgent);
+    }
+
+    public async Task<IReadOnlyList<SupportTicketCategoryMasterDto>> GetCategoryMasterAsync(
+        CancellationToken cancellationToken) =>
+        (await repository.GetCategoriesAsync(false, cancellationToken))
+            .Select(MapCategoryMaster)
+            .ToArray();
+
+    public async Task<SupportTicketCategoryMasterDto?> GetCategoryMasterByIdAsync(
+        int id,
+        CancellationToken cancellationToken)
+    {
+        var category = (await repository.GetCategoriesAsync(false, cancellationToken))
+            .FirstOrDefault(candidate => candidate.Id == id);
+        return category is null ? null : MapCategoryMaster(category);
+    }
+
+    public async Task<SupportTicketCategoryMasterDto> CreateCategoryAsync(
+        string name,
+        bool isActive,
+        CancellationToken cancellationToken)
+    {
+        var normalizedName = ValidateMasterName(name, 40, "Category");
+        if (await repository.CategoryNameExistsAsync(normalizedName, null, cancellationToken))
+            throw new SupportTicketValidationException("A category with this name already exists.");
+
+        var category = new SupportTicketCategoryMaster { Name = normalizedName, IsActive = isActive };
+        await repository.AddCategoryAsync(category, cancellationToken);
+        return await GetCategoryMasterDtoAsync(category.Id, cancellationToken);
+    }
+
+    public async Task<SupportTicketCategoryMasterDto?> UpdateCategoryAsync(
+        int id,
+        string name,
+        bool isActive,
+        CancellationToken cancellationToken)
+    {
+        var category = await repository.GetCategoryByIdAsync(id, cancellationToken);
+        if (category is null)
+            return null;
+
+        var normalizedName = ValidateMasterName(name, 40, "Category");
+        if (await repository.CategoryNameExistsAsync(normalizedName, id, cancellationToken))
+            throw new SupportTicketValidationException("A category with this name already exists.");
+
+        var previousName = category.Name;
+        category.Name = normalizedName;
+        category.IsActive = isActive;
+        await repository.UpdateCategoryAsync(category, previousName, cancellationToken);
+        return await GetCategoryMasterDtoAsync(id, cancellationToken);
+    }
+
+    public async Task<SupportTicketCategoryMasterDto> CreateSubcategoryAsync(
+        int categoryId,
+        string name,
+        string teamName,
+        bool isActive,
+        CancellationToken cancellationToken)
+    {
+        var category = await repository.GetCategoryByIdAsync(categoryId, cancellationToken)
+            ?? throw new SupportTicketValidationException("The selected category does not exist.");
+        var normalizedName = ValidateMasterName(name, 120, "Subcategory");
+        var normalizedTeam = NormalizeMasterTeam(teamName);
+        if (await repository.SubcategoryNameExistsAsync(categoryId, normalizedName, null, cancellationToken))
+            throw new SupportTicketValidationException("A subcategory with this name already exists in this category.");
+
+        await repository.AddSubcategoryAsync(new SupportTicketSubcategoryMaster
+        {
+            CategoryId = category.Id,
+            Name = normalizedName,
+            TeamName = normalizedTeam,
+            IsActive = isActive
+        }, cancellationToken);
+        return await GetCategoryMasterDtoAsync(categoryId, cancellationToken);
+    }
+
+    public async Task<SupportTicketCategoryMasterDto?> UpdateSubcategoryAsync(
+        int id,
+        string name,
+        string teamName,
+        bool isActive,
+        CancellationToken cancellationToken)
+    {
+        var subcategory = await repository.GetSubcategoryByIdAsync(id, cancellationToken);
+        if (subcategory is null)
+            return null;
+
+        var normalizedName = ValidateMasterName(name, 120, "Subcategory");
+        var normalizedTeam = NormalizeMasterTeam(teamName);
+        if (await repository.SubcategoryNameExistsAsync(
+                subcategory.CategoryId, normalizedName, id, cancellationToken))
+            throw new SupportTicketValidationException("A subcategory with this name already exists in this category.");
+
+        subcategory.Name = normalizedName;
+        subcategory.TeamName = normalizedTeam;
+        subcategory.IsActive = isActive;
+        await repository.UpdateSubcategoryAsync(subcategory, cancellationToken);
+        return await GetCategoryMasterDtoAsync(subcategory.CategoryId, cancellationToken);
+    }
+
+    public async Task<CreateSupportTicketResponse> CreateAsync(
+        string userId,
+        string displayName,
+        string dealerCode,
+        CreateSupportTicketCommand command,
+        IReadOnlyList<SupportTicketUpload> uploads,
+        CancellationToken cancellationToken)
+    {
+        if (await repository.IsAssignableUserAsync(userId, cancellationToken))
+            throw new SupportTicketValidationException("Support staff cannot create dealer support tickets.");
+        var dealer = await repository.GetDealerAsync(dealerCode, cancellationToken)
+            ?? throw new SupportTicketValidationException("The authenticated dealer was not found or is inactive.");
+        var categories = await repository.GetCategoriesAsync(true, cancellationToken);
+        var category = categories.FirstOrDefault(candidate =>
+            candidate.Name.Equals(command.Category, StringComparison.OrdinalIgnoreCase));
+        var subcategory = category?.Subcategories.FirstOrDefault(candidate =>
+            candidate.Name.Equals(command.Subcategory, StringComparison.OrdinalIgnoreCase));
+        if (category is null || subcategory is null)
+            throw new SupportTicketValidationException("Select a valid category and one of its subcategories.");
+        if (!SupportTicketCatalog.IsValidTeam(subcategory.TeamName) ||
+            !subcategory.TeamName.Equals(command.TeamName, StringComparison.OrdinalIgnoreCase))
+            throw new SupportTicketValidationException(
+                "The support team must match the selected category and subcategory.");
+        if (!SupportTicketCatalog.IsValidPriority(command.Priority))
+            throw new SupportTicketValidationException("Priority must be High, Medium, or Low.");
+        var contactPersonName = command.ContactPersonName?.Trim() ?? string.Empty;
+        if (contactPersonName.Length == 0 || contactPersonName.Length > 150)
+            throw new SupportTicketValidationException("A contact person is required and must be at most 150 characters.");
+        var contactPersonMobile = command.ContactPersonMobile?.Trim() ?? string.Empty;
+        if (contactPersonMobile.Length == 0 || contactPersonMobile.Length > 50)
+            throw new SupportTicketValidationException("A contact mobile number is required and must be at most 50 characters.");
+        var remarks = command.Remarks?.Trim() ?? string.Empty;
+        if (CountWords(remarks) > 1000)
+            throw new SupportTicketValidationException("Remarks cannot exceed 1000 words.");
+        if (remarks.Length > 250000)
+            throw new SupportTicketValidationException("Remarks cannot exceed 250000 characters.");
+
+        LocationMaster? location = null;
+        if (!string.IsNullOrWhiteSpace(command.LocationCode))
+        {
+            location = (await repository.GetLocationsAsync(dealer.Dealercode, cancellationToken))
+                .FirstOrDefault(candidate => candidate.Loccode.Equals(
+                    command.LocationCode.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (location is null)
+                throw new SupportTicketValidationException("The selected location does not belong to this dealer.");
+        }
+
+        ValidateUploads(uploads);
+        var now = DateTimeOffset.UtcNow;
+        var id = Guid.NewGuid();
+        var root = GetStorageRoot();
+        var attachmentRecords = uploads.Select(upload =>
+        {
+            var extension = Path.GetExtension(upload.FileName).ToLowerInvariant();
+            return new SupportTicketAttachment
+            {
+                Id = Guid.NewGuid(),
+                TicketId = id,
+                OriginalFileName = SanitizeFileName(upload.FileName),
+                ContentType = FileTypes[extension].ContentType,
+                SizeBytes = upload.Content.LongLength,
+                StorageKey = Path.Combine(id.ToString("N"), $"{Guid.NewGuid():N}{extension}"),
+                CreatedAt = now
+            };
+        }).ToArray();
+
+        var ticket = new SupportTicket
+        {
+            Id = id,
+            DealerCode = dealer.Dealercode,
+            DealerName = dealer.Compname,
+            DealerContactName = dealer.Contactperson,
+            DealerPhone = dealer.Mobile,
+            DealerEmail = dealer.Email,
+            ContactPersonName = contactPersonName,
+            ContactPersonMobile = contactPersonMobile,
+            LocationCode = location?.Loccode,
+            LocationName = location?.Locname,
+            Category = category.Name,
+            Subcategory = subcategory.Name,
+            TeamName = SupportTicketCatalog.CanonicalTeam(subcategory.TeamName),
+            Priority = SupportTicketCatalog.CanonicalPriority(command.Priority),
+            Remarks = remarks,
+            Status = "Open",
+            CreatedByUserId = userId,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        var assignmentOptions = await repository.GetAssignmentOptionsAsync(ticket, cancellationToken);
+        var automaticAssignee = assignmentOptions.Users
+            .FirstOrDefault(user => user.HierarchyOrder < int.MaxValue);
+        if (automaticAssignee is null)
+            automaticAssignee = assignmentOptions.Users
+                .FirstOrDefault(user => user.RoleName.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase));
+        if (automaticAssignee is not null)
+        {
+            ticket.AssignedSuperAdminUserId = automaticAssignee.User.Id;
+            ticket.Status = "Assigned";
+        }
+
+        var directory = Path.Combine(root, id.ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(directory);
+            for (var index = 0; index < uploads.Count; index++)
+            {
+                var attachmentPath = GetSafeAttachmentPath(root, attachmentRecords[index].StorageKey);
+                await File.WriteAllBytesAsync(attachmentPath, uploads[index].Content, cancellationToken);
+            }
+            await repository.CreateAsync(ticket, attachmentRecords, displayName, cancellationToken);
+        }
+        catch
+        {
+            TryDeleteDirectory(directory);
+            throw;
+        }
+
+        var creationRecipients = GetSuperAdminNotificationEmails()
+            .Concat(await repository.GetHierarchyCcEmailsAsync(ticket, cancellationToken))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var notification = await NotifyAsync(
+            creationRecipients,
+            $"Support ticket {ticket.TicketNumber} created",
+            BuildTicketEmailHtml(
+                ticket,
+                automaticAssignee is null
+                    ? "A new support ticket was created and is awaiting assignment."
+                    : "A new support ticket was automatically assigned.",
+                automaticAssignee),
+            cancellationToken);
+
+        var view = await repository.GetTicketAsync(ticket.Id, userId, cancellationToken);
+        return new CreateSupportTicketResponse(Map(view!), notification);
+    }
+
+    public async Task<SupportTicketPageDto> GetPageAsync(
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        string? filterDealerCode,
+        string? status,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
+        var isSupportAgent = !isAdmin &&
+            await repository.IsAssignableUserAsync(userId, cancellationToken);
+        if (!isAdmin && !isSupportAgent && string.IsNullOrWhiteSpace(dealerCode))
+            throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
+        if (!string.IsNullOrWhiteSpace(status) && !SupportTicketCatalog.IsValidStatus(status))
+            throw new SupportTicketValidationException("The requested ticket status is invalid.");
+
+        page = Math.Clamp(page, 1, 100000);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        var result = await repository.GetPageAsync(
+            isAdmin,
+            adminDepartmentScope,
+            isAdmin || isSupportAgent ? null : dealerCode,
+            isAdmin ? filterDealerCode : null,
+            string.IsNullOrWhiteSpace(status) ? null : SupportTicketCatalog.CanonicalStatus(status),
+            userId,
+            page,
+            pageSize,
+            cancellationToken);
+        return new SupportTicketPageDto(
+            result.Tickets.Select(Map).ToArray(),
+            result.TotalCount,
+            page,
+            pageSize);
+    }
+
+    public async Task<SupportTicketDto?> GetByIdAsync(
+        Guid ticketId,
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, userId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        return view is null ? null : Map(view);
+    }
+
+    public async Task<IReadOnlyList<SupportTicketNotificationItemDto>> GetNotificationsAsync(
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var isSupportAgent = !isAdmin &&
+            await repository.IsAssignableUserAsync(userId, cancellationToken);
+        if (!isAdmin && !isSupportAgent && string.IsNullOrWhiteSpace(dealerCode))
+            return Array.Empty<SupportTicketNotificationItemDto>();
+
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        var result = await repository.GetPageAsync(
+            isAdmin,
+            adminDepartmentScope,
+            isAdmin || isSupportAgent ? null : dealerCode,
+            null,
+            null,
+            userId,
+            1,
+            100,
+            cancellationToken);
+
+        return result.Tickets
+            .Where(view => view.HasUnreadUpdates && view.UnreadActivityCount > 0)
+            .Select(view => new SupportTicketNotificationItemDto(
+                view.Ticket.Id,
+                view.Ticket.TicketNumber,
+                view.Ticket.Category,
+                view.Ticket.Subcategory,
+                view.Ticket.TeamName,
+                view.Ticket.Status,
+                view.Ticket.UpdatedAt,
+                view.UnreadActivityCount))
+            .ToArray();
+    }
+
+    public async Task<SupportTicketUnreadCountDto> GetUnreadCountAsync(
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        return new SupportTicketUnreadCountDto(
+            await repository.GetUnreadCountAsync(userId, adminDepartmentScope, cancellationToken));
+    }
+
+    public async Task<SupportTicketAssignmentOptionsDto?> GetAssignmentOptionsAsync(
+        Guid ticketId,
+        string actorUserId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+
+        var options = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        return new SupportTicketAssignmentOptionsDto(
+            options.DepartmentName,
+            options.ZoneNames,
+            options.Users.Select(user => new SupportTicketAssigneeDto(
+                user.User.Id,
+                user.DisplayName,
+                user.PhoneNumber,
+                user.RoleName,
+                user.HierarchyOrder)).ToArray(),
+            options.HasHierarchyMapping);
+    }
+
+    public async Task<SupportTicketDownload?> GetAttachmentAsync(
+        Guid ticketId,
+        Guid attachmentId,
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        var ticket = await repository.GetScopedTicketAsync(
+            ticketId, userId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (ticket is null)
+            return null;
+        var attachment = await repository.GetAttachmentAsync(ticketId, attachmentId, cancellationToken);
+        if (attachment is null)
+            return null;
+        var path = GetSafeAttachmentPath(GetStorageRoot(), attachment.StorageKey);
+        if (!File.Exists(path))
+            return null;
+        return new SupportTicketDownload(
+            attachment.OriginalFileName,
+            attachment.ContentType,
+            attachment.SizeBytes,
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous));
+    }
+
+    public async Task<UpdateSupportTicketResponse?> AssignAsync(
+        Guid ticketId,
+        string? assignedUserId,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+
+        var requestedAssigneeId = string.IsNullOrWhiteSpace(assignedUserId) ? null : assignedUserId;
+        var previousId = view.Ticket.AssignedSuperAdminUserId;
+        var previousStatus = view.Ticket.Status;
+        var statusNeedsAssignmentUpdate =
+            (requestedAssigneeId is not null &&
+             (previousStatus is "Open" or "New" or "Reopened")) ||
+            (requestedAssigneeId is null && previousStatus == "Assigned");
+        if (string.Equals(previousId, requestedAssigneeId, StringComparison.Ordinal) &&
+            !statusNeedsAssignmentUpdate)
+            return new UpdateSupportTicketResponse(Map(view), new SupportTicketNotificationDto(
+                "notSent", 0, 0, "Ticket assignment was unchanged."));
+
+        SupportTicketAssignableUser? assignee = null;
+        if (requestedAssigneeId is not null)
+        {
+            if (string.Equals(previousId, requestedAssigneeId, StringComparison.Ordinal))
+                assignee = view.AssignedUser;
+            else
+            {
+                var options = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+                assignee = options.Users
+                    .FirstOrDefault(user => user.User.Id.Equals(requestedAssigneeId, StringComparison.Ordinal));
+            }
+            if (assignee is null)
+                throw new SupportTicketValidationException(
+                    "The selected owner is not a SuperAdmin or an active employee in this dealer's mapped hierarchy.");
+        }
+
+        view.Ticket.AssignedSuperAdminUserId = assignee?.User.Id;
+        if (assignee is not null &&
+            (previousStatus is "Open" or "New" or "Reopened"))
+            view.Ticket.Status = "Assigned";
+        else if (assignee is null && previousStatus == "Assigned")
+            view.Ticket.Status = "Open";
+        view.Ticket.UpdatedAt = DateTimeOffset.UtcNow;
+
+        var history = new List<SupportTicketHistory>
+        {
+            MakeHistory(
+                view.Ticket,
+                "AssignmentChanged",
+                view.AssignedUser?.DisplayName,
+                assignee?.DisplayName,
+                actorUserId,
+                actorDisplayName)
+        };
+        if (!previousStatus.Equals(view.Ticket.Status, StringComparison.OrdinalIgnoreCase))
+            history.Add(MakeHistory(
+                view.Ticket,
+                "StatusChanged",
+                previousStatus,
+                view.Ticket.Status,
+                actorUserId,
+                actorDisplayName));
+        await repository.UpdateAsync(view.Ticket, history, cancellationToken);
+
+        var assignmentRecipients = GetSuperAdminNotificationEmails()
+            .Concat(await repository.GetHierarchyCcEmailsAsync(view.Ticket, cancellationToken))
+            .Append(assignee?.Email ?? string.Empty)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var notification = await NotifyAsync(
+            assignmentRecipients,
+            $"Support ticket {view.Ticket.TicketNumber} assignment updated",
+            BuildTicketEmailHtml(view.Ticket, "The ticket assignment was updated.", assignee),
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<UpdateSupportTicketResponse?> RequestApprovalAsync(
+        Guid ticketId,
+        string reason,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var view = await repository.GetScopedTicketAsync(
+            ticketId,
+            actorUserId,
+            isAdmin,
+            isAdmin ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken) : null,
+            dealerCode,
+            cancellationToken);
+        if (view is null)
+            return null;
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 2000)
+            throw new SupportTicketValidationException("An approval reason is required and must be at most 2000 characters.");
+        if (await repository.GetPendingApprovalAsync(ticketId, cancellationToken) is not null)
+            throw new SupportTicketValidationException("This ticket already has an approval request waiting for a decision.");
+
+        var hierarchy = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        var actor = hierarchy.Users.FirstOrDefault(user =>
+            user.User.Id.Equals(actorUserId, StringComparison.Ordinal) &&
+            user.HierarchyOrder < int.MaxValue);
+        if (actor is null)
+            throw new SupportTicketValidationException("Only a mapped hierarchy employee can request ticket approval.");
+
+        var nextApprover = hierarchy.Users
+            .Where(user => user.HierarchyOrder > actor.HierarchyOrder && user.HierarchyOrder < int.MaxValue)
+            .OrderBy(user => user.HierarchyOrder)
+            .FirstOrDefault();
+        if (nextApprover is null || !IsEmail(nextApprover.Email))
+            throw new SupportTicketValidationException("The employee's next-level manager must be mapped and have an email address.");
+
+        var now = DateTimeOffset.UtcNow;
+        var approval = new SupportTicketApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TicketId = ticketId,
+            RequestedByUserId = actorUserId,
+            RequestedByDisplayName = actorDisplayName,
+            CurrentApproverUserId = nextApprover.User.Id,
+            CurrentLevel = nextApprover.HierarchyOrder,
+            Reason = reason.Trim(),
+            Status = "Pending",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        view.Ticket.UpdatedAt = now;
+        await repository.AddApprovalRequestAsync(
+            view.Ticket,
+            approval,
+            MakeHistory(
+                view.Ticket,
+                "ApprovalRequested",
+                null,
+                nextApprover.DisplayName,
+                actorUserId,
+                actorDisplayName,
+                reason.Trim()),
+            cancellationToken);
+
+        var notification = await NotifyAssignedUserAsync(
+            nextApprover.Email,
+            $"Approval requested for support ticket {view.Ticket.TicketNumber}",
+            BuildTicketEmailHtml(view.Ticket, "An approval was requested; ticket work is not blocked.", view.AssignedUser, reason),
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<UpdateSupportTicketResponse?> DecideApprovalAsync(
+        Guid ticketId,
+        string decision,
+        string? note,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var view = await repository.GetScopedTicketAsync(
+            ticketId,
+            actorUserId,
+            isAdmin,
+            isAdmin ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken) : null,
+            dealerCode,
+            cancellationToken);
+        if (view is null)
+            return null;
+        if (note?.Length > 2000)
+            throw new SupportTicketValidationException("Approval notes cannot exceed 2000 characters.");
+
+        var approval = await repository.GetPendingApprovalAsync(ticketId, cancellationToken);
+        if (approval is null)
+            throw new SupportTicketValidationException("There is no pending approval request for this ticket.");
+        if (!isAdmin && !approval.CurrentApproverUserId.Equals(actorUserId, StringComparison.Ordinal))
+            throw new SupportTicketValidationException("Only the current approver can decide this request.");
+
+        var isApproved = decision.Equals("Approved", StringComparison.OrdinalIgnoreCase);
+        if (!isApproved && !decision.Equals("Rejected", StringComparison.OrdinalIgnoreCase))
+            throw new SupportTicketValidationException("Approval decision must be Approved or Rejected.");
+
+        var hierarchy = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        var currentApprover = hierarchy.Users.FirstOrDefault(user =>
+            user.User.Id.Equals(approval.CurrentApproverUserId, StringComparison.Ordinal));
+        var nextApprover = isApproved
+            ? hierarchy.Users
+                .Where(user => user.HierarchyOrder > approval.CurrentLevel && user.HierarchyOrder < int.MaxValue)
+                .OrderBy(user => user.HierarchyOrder)
+                .FirstOrDefault()
+            : null;
+        var now = DateTimeOffset.UtcNow;
+        if (isApproved && nextApprover is not null)
+        {
+            if (!IsEmail(nextApprover.Email))
+                throw new SupportTicketValidationException("The next-level manager does not have a valid email address.");
+            approval.CurrentApproverUserId = nextApprover.User.Id;
+            approval.CurrentLevel = nextApprover.HierarchyOrder;
+            approval.ResponseNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        }
+        else
+        {
+            approval.Status = isApproved ? "Approved" : "Rejected";
+            approval.ResponseNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        }
+        approval.UpdatedAt = now;
+        view.Ticket.UpdatedAt = now;
+        var nextLabel = nextApprover?.DisplayName ?? approval.Status;
+        await repository.UpdateApprovalRequestAsync(
+            view.Ticket,
+            approval,
+            MakeHistory(
+                view.Ticket,
+                isApproved ? "ApprovalApproved" : "ApprovalRejected",
+                currentApprover?.DisplayName,
+                nextLabel,
+                actorUserId,
+                actorDisplayName,
+                note),
+            cancellationToken);
+
+        var recipient = nextApprover?.Email;
+        if (recipient is null && approval.Status is ("Approved" or "Rejected"))
+        {
+            recipient = hierarchy.Users
+                .FirstOrDefault(user => user.User.Id.Equals(approval.RequestedByUserId, StringComparison.Ordinal))
+                ?.Email;
+        }
+        var notification = await NotifyAssignedUserAsync(
+            recipient,
+            $"Approval {approval.Status.ToLowerInvariant()} for support ticket {view.Ticket.TicketNumber}",
+            BuildTicketEmailHtml(
+                view.Ticket,
+                nextApprover is null
+                    ? $"The ticket approval request was {approval.Status.ToLowerInvariant()}."
+                    : "The approval request advanced to the next manager.",
+                view.AssignedUser,
+                note ?? approval.Reason),
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<UpdateSupportTicketResponse?> UpdateStatusAsync(
+        Guid ticketId,
+        string status,
+        string? note,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+        if (!SupportTicketCatalog.IsValidStatus(status) ||
+            status.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
+            status.Equals("Assigned", StringComparison.OrdinalIgnoreCase) ||
+            status.Equals("Closed", StringComparison.OrdinalIgnoreCase) ||
+            status.Equals("New", StringComparison.OrdinalIgnoreCase) ||
+            status.Equals("Reopened", StringComparison.OrdinalIgnoreCase))
+            throw new SupportTicketValidationException("Select Accepted, Rejected, In Progress, or Completed.");
+        if (note?.Length > 2000)
+            throw new SupportTicketValidationException("Status notes cannot exceed 2000 characters.");
+
+        var newStatus = SupportTicketCatalog.CanonicalStatus(status);
+        var previousStatus = view.Ticket.Status;
+        if (!isAdmin &&
+            !string.Equals(view.Ticket.AssignedSuperAdminUserId, actorUserId, StringComparison.Ordinal))
+            throw new SupportTicketValidationException("Only the assigned support user can update this ticket.");
+        if (previousStatus.Equals(newStatus, StringComparison.OrdinalIgnoreCase))
+            return new UpdateSupportTicketResponse(Map(view), new SupportTicketNotificationDto(
+                "notSent", 0, 0, "Ticket status was unchanged."));
+        if (newStatus == "Rejected" && string.IsNullOrWhiteSpace(note))
+            throw new SupportTicketValidationException("A reason is required when rejecting a ticket.");
+        if (!IsAllowedStatusTransition(previousStatus, newStatus))
+            throw new SupportTicketValidationException(
+                $"A ticket cannot move from {previousStatus} to {newStatus}. Follow New → Accepted/Rejected → In Progress → Completed.");
+
+        view.Ticket.Status = newStatus;
+        view.Ticket.UpdatedAt = DateTimeOffset.UtcNow;
+        await repository.UpdateAsync(
+            view.Ticket,
+            [MakeHistory(view.Ticket, "StatusChanged", previousStatus, newStatus, actorUserId, actorDisplayName, note)],
+            cancellationToken);
+        var notification = await NotifyTicketUpdateAsync(
+            view.Ticket,
+            view.AssignedUser,
+            "status updated",
+            note,
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<UpdateSupportTicketResponse?> CloseAsync(
+        Guid ticketId,
+        string? note,
+        string actorUserId,
+        string actorDisplayName,
+        string dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, false, null, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+        if (await repository.IsAssignableUserAsync(actorUserId, cancellationToken))
+            throw new SupportTicketValidationException("Only a dealer can close this ticket.");
+        if (view.Ticket.Status is not ("Open" or "Assigned"))
+            throw new SupportTicketValidationException("Only Open or Assigned tickets can be closed by the dealer.");
+        if (note?.Length > 2000)
+            throw new SupportTicketValidationException("Status notes cannot exceed 2000 characters.");
+
+        var previousStatus = view.Ticket.Status;
+        view.Ticket.Status = "Closed";
+        view.Ticket.UpdatedAt = DateTimeOffset.UtcNow;
+        await repository.UpdateAsync(
+            view.Ticket,
+            [MakeHistory(
+                view.Ticket,
+                "DealerClosed",
+                previousStatus,
+                "Closed",
+                actorUserId,
+                actorDisplayName,
+                string.IsNullOrWhiteSpace(note) ? null : note.Trim())],
+            cancellationToken);
+        var notification = await NotifyTicketUpdateAsync(
+            view.Ticket,
+            view.AssignedUser,
+            "closed by the dealer",
+            note,
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<UpdateSupportTicketResponse?> RequestReopenAsync(
+        Guid ticketId,
+        string reason,
+        string actorUserId,
+        string actorDisplayName,
+        string dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, false, null, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+        if (await repository.IsAssignableUserAsync(actorUserId, cancellationToken))
+            throw new SupportTicketValidationException("Only a dealer can request that a ticket be reopened.");
+        if (!view.Ticket.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase) &&
+            !view.Ticket.Status.Equals("Rejected", StringComparison.OrdinalIgnoreCase))
+            throw new SupportTicketValidationException("Only a completed or rejected ticket can be requested for reopening.");
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 2000)
+            throw new SupportTicketValidationException("A reopen reason is required and must be at most 2000 characters.");
+
+        var previousStatus = view.Ticket.Status;
+        view.Ticket.Status = "Reopened";
+        view.Ticket.UpdatedAt = DateTimeOffset.UtcNow;
+        await repository.UpdateAsync(
+            view.Ticket,
+            [MakeHistory(view.Ticket, "ReopenRequested", previousStatus, "Reopened", actorUserId, actorDisplayName, reason.Trim())],
+            cancellationToken);
+        var notification = await NotifyAssignedUserAsync(
+            view.AssignedUser?.Email,
+            $"Support ticket {view.Ticket.TicketNumber} reopen requested",
+            BuildTicketEmailHtml(
+                view.Ticket,
+                "The dealer requested that this ticket be reopened.",
+                view.AssignedUser,
+                reason.Trim()),
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
+    }
+
+    public async Task<bool> MarkReadAsync(
+        Guid ticketId,
+        string userId,
+        bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, userId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return false;
+        await repository.MarkReadAsync(ticketId, userId, cancellationToken);
+        return true;
+    }
+
+    public async Task<SupportTicketEmailRoutingDto> GetRoutesAsync(CancellationToken cancellationToken) =>
+        MapRoutes(await repository.GetRoutesAsync(cancellationToken));
+
+    public async Task<SupportTicketEmailRoutingDto> ReplaceRouteAsync(
+        string category,
+        string teamName,
+        IReadOnlyList<string> emails,
+        string actorUserId,
+        CancellationToken cancellationToken)
+    {
+        var categoryMaster = (await repository.GetCategoriesAsync(true, cancellationToken))
+            .FirstOrDefault(candidate => candidate.Name.Equals(category, StringComparison.OrdinalIgnoreCase));
+        if (categoryMaster is null)
+            throw new SupportTicketValidationException("The support category is invalid.");
+        var subcategoryTeam = categoryMaster.Subcategories
+            .Select(subcategory => subcategory.TeamName)
+            .FirstOrDefault(team => team.Equals(teamName, StringComparison.OrdinalIgnoreCase));
+        if (subcategoryTeam is null || !SupportTicketCatalog.IsValidTeam(subcategoryTeam))
+            throw new SupportTicketValidationException("The selected team is not available for this category.");
+        if (string.IsNullOrWhiteSpace(teamName) || teamName.Trim().Length > 120)
+            throw new SupportTicketValidationException("A team name is required and must be at most 120 characters.");
+        if (emails.Count > 20)
+            throw new SupportTicketValidationException("A category can have at most 20 email recipients.");
+        var normalizedEmails = emails
+            .Where(email => !string.IsNullOrWhiteSpace(email))
+            .Select(email => email.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (normalizedEmails.Any(email => email.Length > 254 || !IsEmail(email)))
+            throw new SupportTicketValidationException("One or more recipient email addresses are invalid.");
+
+        await repository.ReplaceRouteAsync(
+            categoryMaster.Name,
+            SupportTicketCatalog.CanonicalTeam(subcategoryTeam),
+            normalizedEmails,
+            actorUserId,
+            cancellationToken);
+        return await GetRoutesAsync(cancellationToken);
+    }
+
+    private async Task<SupportTicketNotificationDto> NotifyTicketUpdateAsync(
+        SupportTicket ticket,
+        SupportTicketAssignableUser? assignedUser,
+        string eventLabel,
+        string? note,
+        CancellationToken cancellationToken)
+    {
+        return await NotifyAssignedUserAsync(
+            assignedUser?.Email,
+            $"Support ticket {ticket.TicketNumber} {eventLabel}",
+            BuildTicketEmailHtml(ticket, $"Ticket {eventLabel}.", assignedUser, note),
+            cancellationToken);
+    }
+
+    private string BuildTicketEmailHtml(
+        SupportTicket ticket,
+        string eventDescription,
+        SupportTicketAssignableUser? assignedUser = null,
+        string? note = null)
+    {
+        var rows = new List<(string Label, string? Value)>
+        {
+            ("Ticket number", ticket.TicketNumber),
+            ("Contact person for this issue", ticket.ContactPersonName),
+            ("Contact mobile", ticket.ContactPersonMobile),
+            ("Dealer", ticket.DealerName),
+            ("Dealer code", ticket.DealerCode),
+            ("Dealer email", ticket.DealerEmail),
+            ("Location", ticket.LocationName ?? ticket.LocationCode ?? "Not specified"),
+            ("Category", ticket.Category),
+            ("Subcategory", ticket.Subcategory),
+            ("Support team", ticket.TeamName),
+            ("Priority", ticket.Priority),
+            ("Status", ticket.Status),
+            ("Assigned to", assignedUser?.DisplayName ?? "Not assigned"),
+            ("Assignee mobile", assignedUser?.PhoneNumber ?? "Not available"),
+            ("Remarks", string.IsNullOrWhiteSpace(ticket.Remarks) ? "Not provided" : ticket.Remarks)
+        };
+        if (!string.IsNullOrWhiteSpace(note))
+            rows.Add(("Update details", note.Trim()));
+
+        var tableRows = string.Join(
+            string.Empty,
+            rows.Select(row =>
+                $"<tr><th align=\"left\" style=\"border:1px solid #d5dbe3;padding:8px;background:#f3f5f8;\">" +
+                $"{HtmlEncoder.Default.Encode(row.Label)}</th>" +
+                $"<td style=\"border:1px solid #d5dbe3;padding:8px;white-space:pre-wrap;\">" +
+                $"{HtmlEncoder.Default.Encode(string.IsNullOrWhiteSpace(row.Value) ? "Not provided" : row.Value)}</td></tr>"));
+        var ticketUrl = GetTicketPageUrl(ticket.Id);
+        var link = ticketUrl is null
+            ? "<p>Open the DMS Support Tickets page and search for this ticket number.</p>"
+            : $"<p><a href=\"{HtmlEncoder.Default.Encode(ticketUrl)}\" " +
+              "style=\"display:inline-block;padding:10px 16px;background:#1455a3;color:#ffffff;" +
+              "text-decoration:none;border-radius:4px;\">View ticket details in DMS</a></p>";
+
+        return $"<p>{HtmlEncoder.Default.Encode(eventDescription)}</p>" +
+               "<p>Please contact the person listed as the ticket contact for issue follow-up.</p>" +
+               "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" " +
+               "style=\"border-collapse:collapse;width:100%;max-width:760px;font-family:Arial,sans-serif;\">" +
+               $"<tbody>{tableRows}</tbody></table>{link}";
+    }
+
+    private string? GetTicketPageUrl(Guid ticketId)
+    {
+        var portalBaseUrl = configuration["SupportTickets:PortalBaseUrl"];
+        if (string.IsNullOrWhiteSpace(portalBaseUrl) &&
+            environment.EnvironmentName.Equals("Development", StringComparison.OrdinalIgnoreCase))
+            portalBaseUrl = "http://localhost:4200";
+
+        if (!Uri.TryCreate(portalBaseUrl, UriKind.Absolute, out var portalUri) ||
+            (portalUri.Scheme != Uri.UriSchemeHttp && portalUri.Scheme != Uri.UriSchemeHttps))
+        {
+            logger.LogWarning(
+                "Support ticket email link unavailable. Configure SupportTickets:PortalBaseUrl with the Angular app URL.");
+            return null;
+        }
+
+        var portalRoot = portalUri.GetLeftPart(UriPartial.Authority) + portalUri.AbsolutePath.TrimEnd('/');
+        return $"{portalRoot}/support/tickets?ticketId={Uri.EscapeDataString(ticketId.ToString("D"))}";
+    }
+
+    private Task<SupportTicketNotificationDto> NotifyAssignedUserAsync(
+        string? assignedUserEmail,
+        string subject,
+        string html,
+        CancellationToken cancellationToken)
+    {
+        if (!IsEmail(assignedUserEmail))
+            return Task.FromResult(new SupportTicketNotificationDto(
+                "notConfigured",
+                0,
+                0,
+                "No valid email recipient is available."));
+
+        return NotifyAsync([assignedUserEmail!], subject, html, cancellationToken);
+    }
+
+    private string[] GetSuperAdminNotificationEmails() =>
+        configuration.GetSection("SupportTickets:SuperAdminNotificationEmails")
+            .GetChildren()
+            .Select(item => item.Value?.Trim())
+            .Where(IsEmail)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    private async Task<SupportTicketNotificationDto> NotifyAsync(
+        IEnumerable<string> recipients,
+        string subject,
+        string html,
+        CancellationToken cancellationToken)
+    {
+        var addresses = recipients
+            .Where(IsEmail)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (addresses.Length == 0)
+            return new SupportTicketNotificationDto("notConfigured", 0, 0, "No valid email recipients are configured.");
+
+        var sent = 0;
+        var failed = 0;
+        foreach (var address in addresses)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await emailService.SendEmailAsync(address, subject, html);
+                sent++;
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                logger.LogError(exception, "Support ticket email notification failed for configured recipient.");
+            }
+        }
+
+        return failed == 0
+            ? new SupportTicketNotificationDto(
+                "sent",
+                sent,
+                0,
+                $"Email notification sent to {sent} recipient(s).")
+            : new SupportTicketNotificationDto(
+                sent == 0 ? "failed" : "partialFailure",
+                sent,
+                failed,
+                $"Email notification delivery failed for {failed} recipient(s). The ticket change was saved.");
+    }
+
+    private SupportTicketDto Map(SupportTicketViewData view)
+    {
+        var ticket = view.Ticket;
+        var assignee = view.AssignedUser;
+        return new SupportTicketDto(
+            ticket.Id,
+            ticket.TicketNumber,
+            ticket.DealerCode,
+            ticket.DealerName,
+            ticket.DealerContactName,
+            ticket.DealerPhone,
+            ticket.DealerEmail,
+            ticket.ContactPersonName,
+            ticket.ContactPersonMobile,
+            ticket.LocationCode,
+            ticket.LocationName,
+            ticket.Category,
+            ticket.Subcategory,
+            ticket.TeamName,
+            ticket.Priority,
+            ticket.Remarks,
+            ticket.Status,
+            assignee is null ? null : new SupportTicketAssigneeDetailsDto(
+                assignee.User.Id,
+                assignee.DisplayName,
+                assignee.PhoneNumber,
+                assignee.RoleName),
+            view.Attachments.Select(attachment => new SupportTicketAttachmentDto(
+                attachment.Id,
+                attachment.OriginalFileName,
+                attachment.ContentType,
+                attachment.SizeBytes,
+                $"/api/supporttickets/{ticket.Id}/attachments/{attachment.Id}")).ToArray(),
+            view.History.Select(history => new SupportTicketHistoryDto(
+                history.EventType,
+                history.FromValue,
+                history.ToValue,
+                history.Note,
+                history.ChangedByDisplayName,
+                history.CreatedAt)).ToArray(),
+            view.Approval is null ? null : new SupportTicketApprovalDto(
+                view.Approval.Id,
+                view.Approval.RequestedByDisplayName,
+                view.Approval.CurrentApproverUserId,
+                view.Approval.CurrentLevel,
+                view.Approval.Reason,
+                view.Approval.Status,
+                view.Approval.ResponseNote,
+                view.Approval.CreatedAt,
+                view.Approval.UpdatedAt),
+            view.HasUnreadUpdates,
+            view.UnreadActivityCount,
+            ticket.CreatedAt,
+            ticket.UpdatedAt);
+    }
+
+    private static bool IsAllowedStatusTransition(string currentStatus, string newStatus) =>
+        currentStatus switch
+        {
+            "Open" => newStatus == "Rejected",
+            "Assigned" => newStatus is "Rejected" or "In Progress",
+            "New" => newStatus is "Accepted" or "Rejected",
+            "Reopened" => newStatus is "Assigned" or "Rejected",
+            "Accepted" => newStatus is "Rejected" or "In Progress",
+            "In Progress" => newStatus == "Completed",
+            _ => false
+        };
+
+    private async Task<SupportTicketCategoryMasterDto> GetCategoryMasterDtoAsync(
+        int categoryId,
+        CancellationToken cancellationToken)
+    {
+        var category = (await repository.GetCategoriesAsync(false, cancellationToken))
+            .FirstOrDefault(candidate => candidate.Id == categoryId)
+            ?? throw new InvalidOperationException("The saved support ticket category could not be reloaded.");
+        return MapCategoryMaster(category);
+    }
+
+    private static SupportTicketCategoryDto MapCategoryLookup(SupportTicketCategoryMaster category)
+    {
+        var subcategories = category.Subcategories
+            .Select(subcategory => new SupportTicketSubcategoryDto(
+                subcategory.Name,
+                SupportTicketCatalog.CanonicalTeam(subcategory.TeamName)))
+            .ToArray();
+        return new SupportTicketCategoryDto(
+            category.Name,
+            subcategories,
+            subcategories.Select(subcategory => subcategory.TeamName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray());
+    }
+
+    private static SupportTicketCategoryMasterDto MapCategoryMaster(SupportTicketCategoryMaster category) =>
+        new(
+            category.Id,
+            category.Name,
+            category.IsActive,
+            category.Subcategories
+                .OrderBy(subcategory => subcategory.Name)
+                .Select(subcategory => new SupportTicketSubcategoryMasterDto(
+                    subcategory.Id,
+                    subcategory.Name,
+                    subcategory.TeamName,
+                    subcategory.IsActive))
+                .ToArray());
+
+    private static string ValidateMasterName(string name, int maximumLength, string label)
+    {
+        var normalized = name?.Trim() ?? string.Empty;
+        if (normalized.Length == 0 || normalized.Length > maximumLength)
+            throw new SupportTicketValidationException(
+                $"{label} name is required and must be at most {maximumLength} characters.");
+        return normalized;
+    }
+
+    private static string NormalizeMasterTeam(string teamName)
+    {
+        if (!SupportTicketCatalog.IsValidTeam(teamName))
+            throw new SupportTicketValidationException("Select DMS, SALES, or SERVICES as the support team.");
+        return SupportTicketCatalog.CanonicalTeam(teamName);
+    }
+
+    private static SupportTicketHistory MakeHistory(
+        SupportTicket ticket,
+        string eventType,
+        string? fromValue,
+        string? toValue,
+        string actorUserId,
+        string actorDisplayName,
+        string? note = null) =>
+        new()
+        {
+            TicketId = ticket.Id,
+            EventType = eventType,
+            FromValue = fromValue,
+            ToValue = toValue,
+            Note = note,
+            ChangedByUserId = actorUserId,
+            ChangedByDisplayName = actorDisplayName,
+            CreatedAt = ticket.UpdatedAt
+        };
+
+    private static SupportTicketEmailRoutingDto MapRoutes(IReadOnlyList<SupportTicketEmailRoute> routes)
+    {
+        var groupedRoutes = routes
+            .GroupBy(route => new { route.Category, route.TeamName })
+            .Select(group => new SupportTicketEmailRouteDto(
+                group.Key.Category,
+                group.Key.TeamName,
+                group.Select(route => route.EmailAddress).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))
+            .ToArray();
+        return new SupportTicketEmailRoutingDto(groupedRoutes);
+    }
+
+    private static void ValidateUploads(IReadOnlyList<SupportTicketUpload> uploads)
+    {
+        if (uploads.Count > 10)
+            throw new SupportTicketValidationException("A ticket can include at most 10 attachments.");
+        var total = 0L;
+        foreach (var upload in uploads)
+        {
+            if (upload.Content.Length == 0)
+                throw new SupportTicketValidationException("Empty attachments are not allowed.");
+            if (upload.Content.LongLength > MaxFileBytes)
+                throw new SupportTicketValidationException("Each attachment must be 25 MB or smaller.");
+            total += upload.Content.LongLength;
+            if (total > MaxTotalFileBytes)
+                throw new SupportTicketValidationException("The combined attachment size cannot exceed 50 MB.");
+
+            var extension = Path.GetExtension(upload.FileName);
+            if (!FileTypes.TryGetValue(extension, out var fileType))
+                throw new SupportTicketValidationException($"Attachments with the {extension} extension are not allowed.");
+            if (!string.IsNullOrWhiteSpace(upload.ContentType) &&
+                upload.ContentType != "application/octet-stream" &&
+                !fileType.AllowedTypes.Contains(upload.ContentType, StringComparer.OrdinalIgnoreCase))
+                throw new SupportTicketValidationException($"The content type does not match {extension}.");
+            if (!HasExpectedSignature(extension, upload.Content))
+                throw new SupportTicketValidationException($"The file content does not match {extension}.");
+            if (SanitizeFileName(upload.FileName).Length > 255)
+                throw new SupportTicketValidationException("Attachment filenames cannot exceed 255 characters.");
+        }
+    }
+
+    private static bool HasExpectedSignature(string extension, byte[] data)
+    {
+        bool StartsWith(params byte[] signature) =>
+            data.Length >= signature.Length && data.AsSpan(0, signature.Length).SequenceEqual(signature);
+
+        return extension.ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => StartsWith(0xFF, 0xD8, 0xFF),
+            ".png" => StartsWith(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
+            ".gif" => StartsWith(0x47, 0x49, 0x46, 0x38),
+            ".webp" => data.Length >= 12 && StartsWith(0x52, 0x49, 0x46, 0x46) &&
+                       Encoding.ASCII.GetString(data, 8, 4) == "WEBP",
+            ".pdf" => StartsWith(0x25, 0x50, 0x44, 0x46, 0x2D),
+            ".doc" or ".xls" => StartsWith(0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1),
+            ".docx" or ".xlsx" => StartsWith(0x50, 0x4B, 0x03, 0x04),
+            ".rtf" => Encoding.ASCII.GetString(data, 0, Math.Min(data.Length, 5)).StartsWith(
+                "{\\rtf", StringComparison.OrdinalIgnoreCase),
+            ".txt" => !data.AsSpan().Contains((byte)0),
+            ".mp4" or ".m4v" or ".mov" => data.Length >= 8 && Encoding.ASCII.GetString(data, 4, 4) == "ftyp",
+            ".avi" => data.Length >= 12 && StartsWith(0x52, 0x49, 0x46, 0x46) &&
+                      Encoding.ASCII.GetString(data, 8, 4) == "AVI ",
+            ".mkv" or ".webm" => StartsWith(0x1A, 0x45, 0xDF, 0xA3),
+            _ => false
+        };
+    }
+
+    private string GetStorageRoot()
+    {
+        var root = Path.Combine(environment.ContentRootPath, "App_Data", "support-ticket-files");
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static string GetSafeAttachmentPath(string root, string storageKey)
+    {
+        var fullRoot = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
+        var fullPath = Path.GetFullPath(Path.Combine(root, storageKey));
+        if (!fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Invalid ticket attachment storage key.");
+        return fullPath;
+    }
+
+    private static string SanitizeFileName(string fileName)
+    {
+        var name = Path.GetFileName(fileName.Replace('\\', '/')).Trim();
+        var sanitized = new string(name.Where(character => !char.IsControl(character)).ToArray());
+        return sanitized.Length <= 255 ? sanitized : sanitized[..255];
+    }
+
+    private static int CountWords(string value) =>
+        value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
+    private static bool IsEmail(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        System.Net.Mail.MailAddress.TryCreate(value, out var address) &&
+        address.Address.Equals(value, StringComparison.OrdinalIgnoreCase);
+
+    private void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (IOException exception)
+        {
+            logger.LogWarning(exception, "Could not clean up ticket attachment files after a failed save.");
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            logger.LogWarning(exception, "Could not clean up ticket attachment files after a failed save.");
+        }
+    }
+}
+
+public sealed class SupportTicketValidationException(string message) : Exception(message);

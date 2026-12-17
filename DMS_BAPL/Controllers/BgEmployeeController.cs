@@ -45,7 +45,10 @@ namespace DMS_BAPL_Data.Controllers
             try
             {
                 var created = await _service.Create(model);
-                return Ok(created);
+                return CreatedAtAction(
+                    nameof(GetById),
+                    new { id = created.Id },
+                    new BgEmployeeCreatedResponse(created.Id, created.EmployeeCode));
             }
             catch (InvalidOperationException ex)
             {

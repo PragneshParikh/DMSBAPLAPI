@@ -10,6 +10,12 @@ namespace DMS_BAPL_Data.Services.EmailService
     public interface IEmailService
     {
         Task SendEmailAsync(string toEmail, string subject, string htmlMessage);
+        Task SendEmailAsync(
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
+            string subject,
+            string htmlMessage,
+            CancellationToken cancellationToken);
         Task SendEmailWithPdfAttachmentAsync(
             string toEmail,
             string subject,

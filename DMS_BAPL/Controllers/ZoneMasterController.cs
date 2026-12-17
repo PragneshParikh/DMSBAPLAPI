@@ -2,6 +2,7 @@
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.Mvc;
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Api.Controllers
@@ -20,6 +21,13 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> GetAll()
         {
             try { return Ok(await _service.GetAllZonesAsync()); }
+            catch (Exception ex) { return StatusCode(500, new { message = ex.Message }); }
+        }
+
+        [HttpGet("GetHierarchyZones")]
+        public async Task<IActionResult> GetHierarchyZones(CancellationToken cancellationToken)
+        {
+            try { return Ok(await _service.GetHierarchyZoneOptionsAsync(cancellationToken)); }
             catch (Exception ex) { return StatusCode(500, new { message = ex.Message }); }
         }
 

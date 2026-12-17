@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Services.SupportTickets;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.EntityFrameworkCore;
 using System;
@@ -8,6 +9,13 @@ using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
 {
+    public sealed record ActingManagerSqlDto(
+        int EmployeeId,
+        int DelegateEmployeeId,
+        string? DelegateName,
+        DateTimeOffset EffectiveFrom,
+        DateTimeOffset? EffectiveUntil);
+
     public partial class BgEmployeeMasterRepo : IBgEmployeeMasterRepo
     {
         private readonly BapldmsvadContext _context;
@@ -99,11 +107,27 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                 existing.ReportingTo = bgEmployee.ReportingTo;
                 existing.IsActive = bgEmployee.IsActive;
                 existing.Department = bgEmployee.Department;
+                existing.DesignationId = bgEmployee.DesignationId;
+                existing.PayrollCode = bgEmployee.PayrollCode;
+                existing.DateOfAnniversary = bgEmployee.DateOfAnniversary;
+                existing.PANNo = bgEmployee.PANNo;
+                existing.Qualification = bgEmployee.Qualification;
+                existing.LedgerCode = bgEmployee.LedgerCode;
+                existing.MethodOfPayment = bgEmployee.MethodOfPayment;
+                existing.BankName = bgEmployee.BankName;
+                existing.IFSCCode = bgEmployee.IFSCCode;
+                existing.MICRCode = bgEmployee.MICRCode;
+                existing.AccountNo = bgEmployee.AccountNo;
+                existing.LoginRequired = bgEmployee.LoginRequired;
+                existing.DateOfExit = bgEmployee.DateOfExit;
+                existing.BaseLocation = bgEmployee.BaseLocation;
+                existing.ZoneCode = bgEmployee.ZoneCode;
                 existing.ProfileId = bgEmployee.ProfileId;
                 existing.EmailId = bgEmployee.EmailId;
                 existing.Email = bgEmployee.Email;
                 existing.MappedZones = bgEmployee.MappedZones;
                 existing.MappedZoneIds = bgEmployee.MappedZoneIds;
+                existing.MappedZoneMasterIds = bgEmployee.MappedZoneMasterIds;
                 existing.MappedEmployeeIds = bgEmployee.MappedEmployeeIds;
                 existing.MappedEmployees = bgEmployee.MappedEmployees;
                 existing.ProfileImage = bgEmployee.ProfileImage;
@@ -153,6 +177,115 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
             catch { throw; }
         }
 
+        async Task<ActingManagerViewDto?> IBgEmployeeMasterRepo.GetActingManager(int employeeId)
+        {
+            var row = await _context.Database
+                .SqlQuery<ActingManagerSqlDto>(
+                    $@"SELECT am.EmployeeId, am.DelegateEmployeeId,
+                              (LTRIM(RTRIM(delegate.FirstName)) + N' ' + LTRIM(RTRIM(delegate.LastName))) AS DelegateName,
+                              am.EffectiveFrom, am.EffectiveUntil
+                       FROM dbo.BgEmployeeActingManager am
+                       INNER JOIN dbo.BgEmployeeMaster delegate ON delegate.Id = am.DelegateEmployeeId
+                       WHERE am.EmployeeId = {employeeId}")
+                .FirstOrDefaultAsync();
+            return row is null
+                ? null
+                : new ActingManagerViewDto(
+                    row.EmployeeId,
+                    row.DelegateEmployeeId,
+                    row.DelegateName?.Trim(),
+                    row.EffectiveFrom,
+                    row.EffectiveUntil);
+        }
+
+        async Task IBgEmployeeMasterRepo.SaveActingManager(
+            int employeeId,
+            int? delegateEmployeeId,
+            DateTimeOffset? effectiveFrom,
+            DateTimeOffset? effectiveUntil,
+            string actorUserId)
+        {
+            if (!delegateEmployeeId.HasValue)
+            {
+                await _context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM dbo.BgEmployeeActingManager WHERE EmployeeId = {employeeId}");
+                return;
+            }
+
+            var employee = await _context.BgEmployeeMasters.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == employeeId);
+            var actingManager = await _context.BgEmployeeMasters.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == delegateEmployeeId.Value);
+            if (employee is null || actingManager is null)
+                throw new InvalidOperationException("The employee or acting manager was not found.");
+            if (!employee.IsActive)
+                throw new InvalidOperationException("An acting manager can only be assigned to an active employee.");
+            if (!actingManager.IsActive)
+                throw new InvalidOperationException("The acting manager must be active.");
+            if (!employee.Department.HasValue || actingManager.Department != employee.Department)
+                throw new InvalidOperationException("The acting manager must be in the same department.");
+            if (employeeId == delegateEmployeeId.Value)
+                throw new InvalidOperationException("An employee cannot act as their own manager.");
+            var departmentName = await _context.DepartmentMasters.AsNoTracking()
+                .Where(item => item.DepartmentId == employee.Department.Value)
+                .Select(item => item.DepartmentName)
+                .FirstOrDefaultAsync();
+            var designationIds = new[] { employee.DesignationId, actingManager.DesignationId }
+                .Distinct()
+                .ToArray();
+            var designations = await _context.DesignationMasters.AsNoTracking()
+                .Where(item => item.IsActive && designationIds.Contains(item.DesignationId))
+                .ToDictionaryAsync(item => item.DesignationId, item => item.DesignationName);
+            if (!designations.TryGetValue(employee.DesignationId, out var employeeDesignation) ||
+                !designations.TryGetValue(actingManager.DesignationId, out var actingDesignation))
+                throw new InvalidOperationException("Both employees must have active designations.");
+            var department = SupportTicketCatalog.NormalizeDepartment(departmentName);
+            var employeeRank = SupportTicketCatalog.GetHierarchyOrder(department, employeeDesignation);
+            var actingManagerRank = SupportTicketCatalog.GetHierarchyOrder(department, actingDesignation);
+            if (employeeRank < 0 || actingManagerRank < employeeRank)
+                throw new InvalidOperationException("The acting manager must be at the same or a higher hierarchy level.");
+            if (effectiveUntil.HasValue && effectiveUntil.Value < (effectiveFrom ?? DateTimeOffset.UtcNow))
+                throw new InvalidOperationException("Effective until cannot be earlier than effective from.");
+
+            var rows = await _context.BgEmployeeMasters.AsNoTracking()
+                .Select(x => new { x.Id, x.EmployeeCode, x.TsmCode, x.ReportingTo })
+                .ToListAsync();
+            var byId = rows.ToDictionary(x => x.Id);
+            var visited = new HashSet<int> { delegateEmployeeId.Value };
+            var current = delegateEmployeeId.Value;
+            for (var depth = 0; depth < 12; depth++)
+            {
+                if (!byId.TryGetValue(current, out var row) ||
+                    string.IsNullOrWhiteSpace(row.ReportingTo))
+                    break;
+                int? nextId = int.TryParse(row.ReportingTo.Trim(), out var id) ? id : null;
+                nextId ??= rows.FirstOrDefault(x =>
+                    string.Equals(x.EmployeeCode, row.ReportingTo.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(x.TsmCode, row.ReportingTo.Trim(), StringComparison.OrdinalIgnoreCase))?.Id;
+                if (!nextId.HasValue || !visited.Add(nextId.Value))
+                    break;
+                if (nextId.Value == employeeId)
+                    throw new InvalidOperationException("The acting manager assignment would create a reporting cycle.");
+                current = nextId.Value;
+            }
+
+            var from = effectiveFrom ?? DateTimeOffset.UtcNow;
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $@"MERGE dbo.BgEmployeeActingManager WITH (HOLDLOCK) AS target
+                   USING (SELECT {employeeId} AS EmployeeId, {delegateEmployeeId.Value} AS DelegateEmployeeId,
+                                 {from} AS EffectiveFrom, {effectiveUntil} AS EffectiveUntil,
+                                 {actorUserId} AS ActorUserId) AS source
+                   ON target.EmployeeId = source.EmployeeId
+                   WHEN MATCHED THEN UPDATE SET DelegateEmployeeId = source.DelegateEmployeeId,
+                        EffectiveFrom = source.EffectiveFrom, EffectiveUntil = source.EffectiveUntil,
+                        UpdatedByUserId = source.ActorUserId, UpdatedAt = SYSDATETIMEOFFSET()
+                   WHEN NOT MATCHED THEN INSERT
+                        (EmployeeId, DelegateEmployeeId, EffectiveFrom, EffectiveUntil,
+                         CreatedByUserId, CreatedAt)
+                   VALUES (source.EmployeeId, source.DelegateEmployeeId, source.EffectiveFrom,
+                           source.EffectiveUntil, source.ActorUserId, SYSDATETIMEOFFSET());");
+        }
+
         // =====================================================
         // DELETE
         // =====================================================
@@ -189,6 +322,17 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                     .FirstOrDefaultAsync(x => x.EmailId.ToLower() == normalizedEmail);
             }
             catch { throw; }
+        }
+
+        async Task<bool> IBgEmployeeMasterRepo.IsActiveDesignationForDepartment(int? departmentId, int designationId)
+        {
+            if (!departmentId.HasValue)
+                return false;
+
+            return await _context.DesignationMasters.AsNoTracking().AnyAsync(designation =>
+                designation.DesignationId == designationId &&
+                designation.DepartmentId == departmentId.Value &&
+                designation.IsActive);
         }
 
         async Task<IEnumerable<AssignedDealerInfo>> IBgEmployeeMasterRepo.GetAssignedDealerCodes(int excludeEmployeeId)
@@ -299,6 +443,15 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                 var roleMap = roleMappings
                     .GroupBy(r => r.BgEmployeeId)
                     .ToDictionary(g => g.Key, g => string.Join(", ", g.Select(x => x.RoleName).Distinct()));
+                var designationMap = await _context.DesignationMasters
+                    .AsNoTracking()
+                    .ToDictionaryAsync(d => d.DesignationId, d => d.DesignationName);
+                var departmentMap = await _context.DepartmentMasters
+                    .AsNoTracking()
+                    .ToDictionaryAsync(d => d.DepartmentId, d => d.DepartmentName);
+                var zoneNamesById = await _context.ZoneMasters.AsNoTracking()
+                    .Where(zone => zone.IsActive && zone.Zone != null)
+                    .ToDictionaryAsync(zone => zone.Id, zone => zone.Zone!.Trim());
 
                 var employeeNameMap = employees
                     .ToDictionary(e => e.Id, e => $"{e.FirstName} {e.LastName}".Trim());
@@ -331,7 +484,24 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                         EmployeeName = $"{e.FirstName} {e.LastName}".Trim(),
                         DealerCode = e.DealerCode,
                         DealerName = string.Join(", ", dealerNames),
+                        DepartmentId = e.Department,
+                        DepartmentName = e.Department.HasValue &&
+                                         departmentMap.TryGetValue(e.Department.Value, out var departmentName)
+                            ? departmentName
+                            : null,
+                        Email = !string.IsNullOrWhiteSpace(e.EmailId) ? e.EmailId : e.Email,
                         Zone = e.MappedZones,
+                        HierarchyZones = string.Join(", ",
+                            (e.MappedZoneMasterIds ?? string.Empty)
+                                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                .Select(id => int.TryParse(id, out var zoneId) ? zoneId : 0)
+                                .Where(zoneId => zoneId > 0 && zoneNamesById.ContainsKey(zoneId))
+                                .Select(zoneId => zoneNamesById[zoneId])
+                                .Distinct(StringComparer.OrdinalIgnoreCase)
+                                .OrderBy(zoneName => zoneName)),
+                        DesignationName = designationMap.TryGetValue(e.DesignationId, out var designationName)
+                                ? designationName
+                                : null,
                         JobRoles = roleMap.TryGetValue(e.Id, out var roles) ? roles : "",
                         CreatedDate = e.CreatedDate,
                         UpdatedDate = e.UpdatedDate,

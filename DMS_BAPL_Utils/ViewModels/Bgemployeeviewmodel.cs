@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 
 namespace DMS_BAPL_Utils.ViewModels
 {
@@ -22,12 +23,41 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? ReportingTo { get; set; }
         public bool IsActive { get; set; }
         public int? Department { get; set; }
+        [Required]
+        public int? DesignationId { get; set; }
+        [StringLength(30)]
+        public string? PayrollCode { get; set; }
+        public DateTime? DateOfAnniversary { get; set; }
+        [StringLength(20)]
+        public string? PANNo { get; set; }
+        [StringLength(100)]
+        public string? Qualification { get; set; }
+        [StringLength(15)]
+        public string? LedgerCode { get; set; }
+        [Range(0, int.MaxValue)]
+        public int MethodOfPayment { get; set; }
+        [StringLength(70)]
+        public string? BankName { get; set; }
+        [StringLength(30)]
+        public string? IFSCCode { get; set; }
+        [StringLength(30)]
+        public string? MICRCode { get; set; }
+        [StringLength(30)]
+        public string? AccountNo { get; set; }
+        [RegularExpression("^[YN]$")]
+        public string? LoginRequired { get; set; }
+        public DateTime? DateOfExit { get; set; }
+        [StringLength(30)]
+        public string? BaseLocation { get; set; }
+        [StringLength(20)]
+        public string? ZoneCode { get; set; }
         public int? ProfileId { get; set; }
         public string? EmailId { get; set; }
         public string? Email { get; set; }
         public string? Password { get; set; }
         public string? MappedZones { get; set; }
         public string? MappedZoneIds { get; set; }
+        public string? MappedZoneMasterIds { get; set; }
         public string? MappedEmployeeIds { get; set; }
         public string? MappedEmployees { get; set; }
         public string? ProfileImage { get; set; }
@@ -40,6 +70,9 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? Address1 { get; set; }
         public string? Address2 { get; set; }
         public bool IsAccepted { get; set; }
+        public int? ActingManagerEmployeeId { get; set; }
+        public DateTimeOffset? ActingManagerEffectiveFrom { get; set; }
+        public DateTimeOffset? ActingManagerEffectiveUntil { get; set; }
 
         // ---- Role / Department selection ----------------------
         public List<string> SelectedDepartments { get; set; } = new();
@@ -54,4 +87,11 @@ namespace DMS_BAPL_Utils.ViewModels
 
         public string? RoleId { get; set; }
     }
+
+    public sealed record ActingManagerViewDto(
+        int EmployeeId,
+        int DelegateEmployeeId,
+        string? DelegateName,
+        DateTimeOffset EffectiveFrom,
+        DateTimeOffset? EffectiveUntil);
 }
