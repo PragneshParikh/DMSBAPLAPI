@@ -13,6 +13,7 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
         Task<int> Update(BgEmployeeMaster bgEmployee);
         Task<int> Delete(int id);
         Task<BgEmployeeMaster?> GetByEmail(string email);
+        Task<bool> IsActiveDesignationForDepartment(int? departmentId, int designationId);
 
         // Add to interface:
         Task<IEnumerable<AssignedDealerInfo>> GetAssignedDealerCodes(int excludeEmployeeId);
@@ -26,5 +27,12 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
         Task<IEnumerable<BgEmployeeRoleMapping>> GetRoleMappings(int employeeId);
 
         Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView();
+        Task<ActingManagerViewDto?> GetActingManager(int employeeId);
+        Task SaveActingManager(
+            int employeeId,
+            int? delegateEmployeeId,
+            DateTimeOffset? effectiveFrom,
+            DateTimeOffset? effectiveUntil,
+            string actorUserId);
     }
 }

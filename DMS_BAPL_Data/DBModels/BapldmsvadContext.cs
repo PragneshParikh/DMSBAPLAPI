@@ -5380,6 +5380,9 @@ public partial class BapldmsvadContext : DbContext
                 .HasColumnType("datetime");
             entity.Property(e => e.DateOfBirth).HasColumnType("datetime");
             entity.Property(e => e.DateOfJoin).HasColumnType("datetime");
+            entity.Property(e => e.DesignationId)
+                .HasDefaultValue(0)
+                .IsRequired();
             // 27.11.2026 - no length limit: a National / Zonal Head can map hundreds of dealers (comma list); column is VARCHAR(MAX)
             entity.Property(e => e.DealerCode)
                 .IsUnicode(false);
@@ -5401,12 +5404,51 @@ public partial class BapldmsvadContext : DbContext
             entity.Property(e => e.LastName)
                 .HasMaxLength(100)
                 .IsUnicode(false);
+            entity.Property(e => e.PayrollCode)
+                .HasMaxLength(30)
+                .IsUnicode(false);
+            entity.Property(e => e.DateOfAnniversary).HasColumnType("date");
+            entity.Property(e => e.PANNo)
+                .HasMaxLength(20)
+                .IsUnicode(false);
+            entity.Property(e => e.Qualification)
+                .HasMaxLength(100)
+                .IsUnicode(false);
+            entity.Property(e => e.LedgerCode)
+                .HasMaxLength(15)
+                .IsUnicode(false);
+            entity.Property(e => e.MethodOfPayment).HasDefaultValue(0);
+            entity.Property(e => e.BankName)
+                .HasMaxLength(70)
+                .IsUnicode(false);
+            entity.Property(e => e.IFSCCode)
+                .HasMaxLength(30)
+                .IsUnicode(false);
+            entity.Property(e => e.MICRCode)
+                .HasMaxLength(30)
+                .IsUnicode(false);
+            entity.Property(e => e.AccountNo)
+                .HasMaxLength(30)
+                .IsUnicode(false);
+            entity.Property(e => e.LoginRequired)
+                .HasColumnType("char(1)")
+                .HasMaxLength(1)
+                .IsUnicode(false);
+            entity.Property(e => e.DateOfExit).HasColumnType("date");
+            entity.Property(e => e.BaseLocation)
+                .HasMaxLength(30)
+                .IsUnicode(false);
+            entity.Property(e => e.ZoneCode)
+                .HasMaxLength(20)
+                .IsUnicode(false);
             entity.Property(e => e.LocationCode)
                 .IsUnicode(false);
             entity.Property(e => e.MappedEmployeeIds)
                 .IsUnicode(false);
             entity.Property(e => e.MappedEmployees).IsUnicode(false);
             entity.Property(e => e.MappedZoneIds)
+                .IsUnicode(false);
+            entity.Property(e => e.MappedZoneMasterIds)
                 .IsUnicode(false);
             entity.Property(e => e.MappedZones).IsUnicode(false);
             entity.Property(e => e.Mobile)
@@ -5437,6 +5479,10 @@ public partial class BapldmsvadContext : DbContext
             entity.HasOne(d => d.DepartmentNavigation).WithMany(p => p.BgEmployeeMasters)
                 .HasForeignKey(d => d.Department)
                 .HasConstraintName("FK_BgEmployeeMaster_Department");
+
+            entity.HasOne(d => d.DesignationNavigation).WithMany()
+                .HasForeignKey(d => d.DesignationId)
+                .HasConstraintName("FK_BgEmployeeMaster_Designation");
 
             entity.HasOne(d => d.StateNavigation).WithMany(p => p.BgEmployeeMasters)
                 .HasForeignKey(d => d.State)

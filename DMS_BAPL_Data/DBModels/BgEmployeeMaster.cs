@@ -20,6 +20,22 @@ public partial class BgEmployeeMaster
     public string? ReportingTo { get; set; }
     public bool IsActive { get; set; }
     public int? Department { get; set; }
+    public int DesignationId { get; set; }
+    public string? PayrollCode { get; set; }
+    public DateTime? DateOfAnniversary { get; set; }
+    public string? PANNo { get; set; }
+    public string? Qualification { get; set; }
+    public string? LedgerCode { get; set; }
+    public int MethodOfPayment { get; set; }
+    public string? BankName { get; set; }
+    public string? IFSCCode { get; set; }
+    public string? MICRCode { get; set; }
+    public string? AccountNo { get; set; }
+    public string? LoginRequired { get; set; }
+    public DateTime? DateOfExit { get; set; }
+    public string? BaseLocation { get; set; }
+    public string? ZoneCode { get; set; }
+    public string? MappedZoneMasterIds { get; set; }
     public string? EmailId { get; set; }
     public string? Password { get; set; }
     public string? MappedZoneIds { get; set; }
@@ -40,9 +56,18 @@ public partial class BgEmployeeMaster
     public string? Address1 { get; set; }
     public string? Address2 { get; set; }
     public bool IsAccepted { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public int? ActingManagerEmployeeId { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public string? ActingManagerName { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public DateTimeOffset? ActingManagerEffectiveFrom { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public DateTimeOffset? ActingManagerEffectiveUntil { get; set; }
 
     public virtual ICollection<BgEmployeeProfileMapping> BgEmployeeProfileMappings { get; set; } = new List<BgEmployeeProfileMapping>();
     public virtual ICollection<BgEmployeeRoleMapping> BgEmployeeRoleMappings { get; set; } = new List<BgEmployeeRoleMapping>();
+    public virtual DesignationMaster? DesignationNavigation { get; set; }
     public virtual City? CityNavigation { get; set; }
     public virtual DepartmentMaster? DepartmentNavigation { get; set; }
     public virtual State? StateNavigation { get; set; }

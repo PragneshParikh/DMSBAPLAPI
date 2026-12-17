@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 
 namespace DMS_BAPL_Data.Repositories.ZoneMasterRepo
 {
@@ -28,6 +29,40 @@ namespace DMS_BAPL_Data.Repositories.ZoneMasterRepo
                 })
                 .OrderBy(z => z.Zone)
                 .ToListAsync();
+
+        public async Task<IEnumerable<HierarchyZoneOptionViewModel>> GetHierarchyZoneOptionsAsync(
+            CancellationToken cancellationToken)
+        {
+            var rows = await _context.ZoneMasters.AsNoTracking()
+                .Where(z => z.IsActive && z.Zone != null && z.Zone != "")
+                .Select(z => new { z.Id, Zone = z.Zone!.Trim() })
+                .ToListAsync(cancellationToken);
+
+            return rows
+                .GroupBy(z => z.Zone, StringComparer.OrdinalIgnoreCase)
+                .Select(group => new HierarchyZoneOptionViewModel
+                {
+                    Zone = group.First().Zone,
+                    ZoneMasterIds = group.Select(z => z.Id).Distinct().OrderBy(id => id).ToList()
+                })
+                .OrderBy(option => option.Zone)
+                .ToList();
+        }
+
+        public async Task<IReadOnlyList<string>> GetZonesByDealerCodeAsync(string dealerCode)
+        {
+            if (string.IsNullOrWhiteSpace(dealerCode))
+                return Array.Empty<string>();
+
+            var (rows, _) = await BuildZoneDealersAsync();
+            return rows
+                .Where(row => string.Equals(row.DealerCode?.Trim(), dealerCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(row => row.Zone)
+                .Where(zone => !string.IsNullOrWhiteSpace(zone))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(zone => zone)
+                .ToList();
+        }
 
         // ── GET DEALERS BY ZONE ───────────────────────────────
         // 26.11.2026 - zone_master holds only a few dealer rows per zone, so the employee form

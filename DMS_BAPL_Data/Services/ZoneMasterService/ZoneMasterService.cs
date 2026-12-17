@@ -2,6 +2,7 @@
 using DMS_BAPL_Utils.ViewModels;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.Threading;
 
 namespace DMS_BAPL_Data.Services.ZoneMasterService
 {
@@ -15,6 +16,13 @@ namespace DMS_BAPL_Data.Services.ZoneMasterService
         public Task<IEnumerable<ZoneViewModel>>
             GetAllZonesAsync()
                 => _repo.GetAllZonesAsync();
+
+        public Task<IEnumerable<HierarchyZoneOptionViewModel>> GetHierarchyZoneOptionsAsync(
+            CancellationToken cancellationToken)
+                => _repo.GetHierarchyZoneOptionsAsync(cancellationToken);
+
+        public Task<IReadOnlyList<string>> GetZonesByDealerCodeAsync(string dealerCode)
+            => _repo.GetZonesByDealerCodeAsync(dealerCode);
 
         public Task<IEnumerable<ZoneDealerViewModel>>
             GetDealersByZoneAsync(string zone)

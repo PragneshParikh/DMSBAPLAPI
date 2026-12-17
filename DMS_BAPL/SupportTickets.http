@@ -1,0 +1,230 @@
+@baseUrl = http://localhost:5215
+@token = replace-with-a-valid-jwt
+@ticketId = 00000000-0000-0000-0000-000000000001
+@attachmentId = 00000000-0000-0000-0000-000000000002
+@permissionRequestId = 00000000-0000-0000-0000-000000000003
+
+### Dealer form lookups
+GET {{baseUrl}}/api/supporttickets/lookups
+Authorization: Bearer {{token}}
+
+### Create a support ticket (repeat files for multiple uploads)
+POST {{baseUrl}}/api/supporttickets
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=ticketBoundary
+
+--ticketBoundary
+Content-Disposition: form-data; name="category"
+
+Services
+--ticketBoundary
+Content-Disposition: form-data; name="subcategory"
+
+Job Card
+--ticketBoundary
+Content-Disposition: form-data; name="teamName"
+
+SERVICES
+--ticketBoundary
+Content-Disposition: form-data; name="priority"
+
+Medium
+--ticketBoundary
+Content-Disposition: form-data; name="contactPersonName"
+
+Showroom contact
+--ticketBoundary
+Content-Disposition: form-data; name="contactPersonMobile"
+
+9876543210
+--ticketBoundary
+Content-Disposition: form-data; name="locationCode"
+
+LOC001
+--ticketBoundary
+Content-Disposition: form-data; name="remarks"
+
+Unable to book a service appointment for a vehicle.
+--ticketBoundary--
+
+### List tickets (dealer-scoped for dealers, full queue for Admin/SuperAdmin, assigned tickets for support staff)
+GET {{baseUrl}}/api/supporttickets?page=1&pageSize=25&status=Open
+Authorization: Bearer {{token}}
+
+### Ticket detail; dealers see own tickets, hierarchy employees see their mapped dealer scope, admins see their permitted queue
+GET {{baseUrl}}/api/supporttickets/{{ticketId}}
+Authorization: Bearer {{token}}
+
+### Admin/SuperAdmin unread-ticket count for the topbar badge
+GET {{baseUrl}}/api/supporttickets/unread-count
+Authorization: Bearer {{token}}
+
+### User-authorized unread ticket activity for right-side toast notifications
+GET {{baseUrl}}/api/supporttickets/notifications
+Authorization: Bearer {{token}}
+
+### Download an attachment; ticket and attachment are both scope-checked
+GET {{baseUrl}}/api/supporttickets/{{ticketId}}/attachments/{{attachmentId}}
+Authorization: Bearer {{token}}
+
+### Load SuperAdmin and exact dealer hierarchy assignees (admin only)
+GET {{baseUrl}}/api/supporttickets/{{ticketId}}/assignment-options
+Authorization: Bearer {{token}}
+
+### Assign or clear owner (the selected employee must belong to this dealer's mapped reporting chain)
+PATCH {{baseUrl}}/api/supporttickets/{{ticketId}}/assignment
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "userId": "replace-with-an-eligible-user-id"
+}
+
+### Request optional non-blocking approval from the next manager in the reporting chain
+POST {{baseUrl}}/api/supporttickets/{{ticketId}}/approval
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "reason": "Approval is requested for the proposed ticket resolution."
+}
+
+### Current approver decides; approval advances TSM -> RSM -> ZSM
+PATCH {{baseUrl}}/api/supporttickets/{{ticketId}}/approval
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "decision": "Approved",
+  "note": "Approved to proceed."
+}
+
+### SuperAdmin/admin or assigned-user status update (e.g. after assignment)
+PATCH {{baseUrl}}/api/supporttickets/{{ticketId}}/status
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "status": "In Progress",
+  "note": "Work has started on the reported issue."
+}
+
+### Dealer closes a ticket while it is Open or Assigned
+POST {{baseUrl}}/api/supporttickets/{{ticketId}}/close
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "note": "The issue is no longer occurring."
+}
+
+### Dealer request to reopen a completed or rejected ticket
+POST {{baseUrl}}/api/supporttickets/{{ticketId}}/reopen
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "reason": "The reported issue is still occurring."
+}
+
+### Mark a ticket read for the authenticated user
+POST {{baseUrl}}/api/supporttickets/{{ticketId}}/read
+Authorization: Bearer {{token}}
+
+### List application pages and current rights for a BG employee
+GET {{baseUrl}}/api/application-permissions/options
+Authorization: Bearer {{token}}
+
+### Submit an application permission request (View=1, Add=2, Edit=4, Delete=8, Print=16)
+POST {{baseUrl}}/api/application-permissions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "subMenuId": 1,
+  "permission": 4,
+  "reason": "I need edit access to complete assigned work."
+}
+
+### List the authenticated employee's permission requests
+GET {{baseUrl}}/api/application-permissions/my
+Authorization: Bearer {{token}}
+
+### List requests assigned to the authenticated approver
+GET {{baseUrl}}/api/application-permissions/inbox
+Authorization: Bearer {{token}}
+
+### Approve or reject a request; approval moves to the next manager or grants the requested rights
+POST {{baseUrl}}/api/application-permissions/{{permissionRequestId}}/decision
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "decision": "Approved",
+  "note": "Approved for current responsibilities."
+}
+
+### Legacy category email routes retained for compatibility; ticket email now uses the configured SuperAdmins and exact dealer hierarchy
+GET {{baseUrl}}/api/supporttickets/routing
+Authorization: Bearer {{token}}
+
+### Legacy route update endpoint; the current ticket email flow does not use these recipients
+PUT {{baseUrl}}/api/supporttickets/routing
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "category": "Services",
+  "teamName": "SERVICES",
+  "recipientEmails": ["support@example.com"]
+}
+
+### Admin/SuperAdmin category master
+GET {{baseUrl}}/api/supporttickets/categories
+Authorization: Bearer {{token}}
+
+### Admin/SuperAdmin category details
+GET {{baseUrl}}/api/supporttickets/categories/1
+Authorization: Bearer {{token}}
+
+### Create a support category
+POST {{baseUrl}}/api/supporttickets/categories
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Sales",
+  "isActive": true
+}
+
+### Rename or deactivate a support category (no hard delete)
+PUT {{baseUrl}}/api/supporttickets/categories/1
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Sales",
+  "isActive": false
+}
+
+### Add a subcategory and team mapping
+POST {{baseUrl}}/api/supporttickets/categories/1/subcategories
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Vehicle Quotation",
+  "teamName": "SALES",
+  "isActive": true
+}
+
+### Rename, remap, or deactivate a subcategory (no hard delete)
+PUT {{baseUrl}}/api/supporttickets/subcategories/1
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Vehicle Quotation",
+  "teamName": "SALES",
+  "isActive": false
+}
