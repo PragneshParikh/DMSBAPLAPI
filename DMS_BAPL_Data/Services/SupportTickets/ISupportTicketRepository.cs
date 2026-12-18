@@ -32,6 +32,16 @@ public interface ISupportTicketRepository
     Task<IReadOnlyList<string>> GetHierarchyCcEmailsAsync(
         SupportTicket ticket,
         CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketAssignableUser>> GetTicketHierarchyRecipientsAsync(
+        SupportTicket ticket,
+        string actorUserId,
+        bool zsmOnly,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetTicketDealerOptionsAsync(
+        string userId,
+        bool isAdmin,
+        string? adminDepartmentScope,
+        CancellationToken cancellationToken);
     Task<IReadOnlyList<string>> GetHierarchyPrimaryEmailsAsync(
         SupportTicket ticket,
         CancellationToken cancellationToken);
@@ -53,6 +63,9 @@ public interface ISupportTicketRepository
         string? dealerCode,
         string? filterDealerCode,
         string? status,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? search,
         string userId,
         int page,
         int pageSize,
@@ -92,6 +105,7 @@ public interface ISupportTicketRepository
         SupportTicket ticket,
         IReadOnlyList<SupportTicketHistory> history,
         CancellationToken cancellationToken);
+    Task UpdateEmailThreadAsync(SupportTicket ticket, CancellationToken cancellationToken);
     Task MarkReadAsync(Guid ticketId, string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<SupportTicketEmailRoute>> GetRoutesAsync(CancellationToken cancellationToken);
     Task ReplaceRouteAsync(
@@ -110,7 +124,8 @@ public sealed record SupportTicketViewData(
     IReadOnlyList<SupportTicketHistory> History,
     SupportTicketApprovalRequest? Approval,
     bool HasUnreadUpdates,
-    int UnreadActivityCount);
+    int UnreadActivityCount,
+    SupportTicketHistory? LatestActivity = null);
 
 public sealed record SupportTicketAssignableUser(
     ApplicationUser User,

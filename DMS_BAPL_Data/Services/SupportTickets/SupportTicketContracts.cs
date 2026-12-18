@@ -10,6 +10,9 @@ public sealed record SupportTicketDealerDto(
     string Mobile,
     string Email);
 
+/// <summary>A dealer available in the authenticated user's ticket filter.</summary>
+public sealed record SupportTicketDealerOptionDto(string DealerCode, string DealerName);
+
 /// <summary>A dealer location that may be selected for a support ticket.</summary>
 public sealed record SupportTicketLocationDto(
     string LocationCode,
@@ -99,6 +102,19 @@ public sealed record SupportTicketAssignmentOptionsDto(
     IReadOnlyList<SupportTicketAssigneeDto> Users,
     bool HasHierarchyMapping);
 
+/// <summary>Payload for adding an employee remark, escalation question, or support-team question.</summary>
+public sealed record CreateSupportTicketActivityRequest
+{
+    [Required, RegularExpression("^(EmployeeRemark|AskSuperior|SupportQuestion)$")]
+    public required string ActivityType { get; init; }
+
+    [Required, StringLength(2000)]
+    public required string Message { get; init; }
+
+    [Required, MaxLength(3)]
+    public IReadOnlyList<string> RecipientUserIds { get; init; } = Array.Empty<string>();
+}
+
 /// <summary>All server-owned values required to render the ticket creation form.</summary>
 public sealed record SupportTicketLookupsDto(
     SupportTicketDealerDto? Dealer,
@@ -106,7 +122,8 @@ public sealed record SupportTicketLookupsDto(
     IReadOnlyList<SupportTicketCategoryDto> Categories,
     IReadOnlyList<string> Priorities,
     IReadOnlyList<string> Statuses,
-    bool IsSupportAgent);
+    bool IsSupportAgent,
+    bool CanAskZsm);
 
 /// <summary>Attachment metadata and its ticket-scoped download URL.</summary>
 public sealed record SupportTicketAttachmentDto(
@@ -188,7 +205,8 @@ public sealed record SupportTicketNotificationItemDto(
     string TeamName,
     string Status,
     DateTimeOffset UpdatedAt,
-    int UnreadActivityCount);
+    int UnreadActivityCount,
+    string? LatestUpdate);
 
 /// <summary>Request to start a non-blocking approval chain for a ticket.</summary>
 public sealed record RequestSupportTicketApprovalRequest

@@ -275,6 +275,65 @@ public sealed class SupportTicketRepository(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
+    public async Task<IReadOnlyList<SupportTicketAssignableUser>> GetTicketHierarchyRecipientsAsync(
+        SupportTicket ticket,
+        string actorUserId,
+        bool zsmOnly,
+        CancellationToken cancellationToken)
+    {
+        var employees = await GetTicketHierarchyEmployeesAsync(ticket, cancellationToken);
+        var users = await MapEmployeesToIdentityUsersAsync(employees, cancellationToken);
+        var vpOrder = SupportTicketCatalog.GetHierarchyOrder(ticket.TeamName, "VP");
+        if (zsmOnly)
+            return users.Where(user => user.HierarchyOrder == vpOrder - 1).ToArray();
+
+        var actor = users.FirstOrDefault(user =>
+            user.User.Id.Equals(actorUserId, StringComparison.Ordinal));
+        if (actor is null)
+            return Array.Empty<SupportTicketAssignableUser>();
+
+        return users
+            .Where(user => user.HierarchyOrder > actor.HierarchyOrder &&
+                           user.HierarchyOrder < vpOrder)
+            .OrderBy(user => user.HierarchyOrder)
+            .ToArray();
+    }
+
+    public async Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetTicketDealerOptionsAsync(
+        string userId,
+        bool isAdmin,
+        string? adminDepartmentScope,
+        CancellationToken cancellationToken)
+    {
+        if (isAdmin)
+        {
+            var ticketQuery = identityDb.SupportTickets.AsNoTracking().AsQueryable();
+            if (adminDepartmentScope is not null)
+                ticketQuery = ticketQuery.Where(ticket => ticket.TeamName == adminDepartmentScope);
+
+            var dealers = await ticketQuery
+                .Select(ticket => new { ticket.DealerCode, ticket.DealerName })
+                .Distinct()
+                .OrderBy(dealer => dealer.DealerName)
+                .ThenBy(dealer => dealer.DealerCode)
+                .ToArrayAsync(cancellationToken);
+            return dealers
+                .Select(dealer => new SupportTicketDealerOptionDto(dealer.DealerCode, dealer.DealerName))
+                .ToArray();
+        }
+
+        var dealerCodes = await GetManagedDealerCodesForUserAsync(userId, cancellationToken);
+        if (dealerCodes.Length == 0)
+            return Array.Empty<SupportTicketDealerOptionDto>();
+
+        return await dmsDb.DealerMasters.AsNoTracking()
+            .Where(dealer => dealer.IsActive && dealerCodes.Contains(dealer.Dealercode))
+            .OrderBy(dealer => dealer.Compname)
+            .ThenBy(dealer => dealer.Dealercode)
+            .Select(dealer => new SupportTicketDealerOptionDto(dealer.Dealercode, dealer.Compname))
+            .ToArrayAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<string>> GetHierarchyPrimaryEmailsAsync(
         SupportTicket ticket,
         CancellationToken cancellationToken)
@@ -363,8 +422,12 @@ public sealed class SupportTicketRepository(
         var chain = new List<HierarchyEmployee> { commandos[0] };
         var visited = new HashSet<int> { commandos[0].Id };
         var current = commandos[0];
+        var vpOrder = SupportTicketCatalog.GetHierarchyOrder(departmentName, "VP");
         for (var depth = 0; depth < 6; depth++)
         {
+            if (current.HierarchyOrder >= vpOrder)
+                break;
+
             var delegateId = await GetActiveActingManagerIdAsync(current.Id, cancellationToken);
             var actingManager = delegateId.HasValue
                 ? employees.FirstOrDefault(employee =>
@@ -549,20 +612,25 @@ public sealed class SupportTicketRepository(
         string? dealerCode,
         string? filterDealerCode,
         string? status,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? search,
         string userId,
         int page,
         int pageSize,
         CancellationToken cancellationToken)
     {
-        await NormalizeOpenTicketAssignmentsAsync(cancellationToken);
         var query = identityDb.SupportTickets.AsNoTracking().AsQueryable();
         if (!isAdmin)
         {
+            var isHierarchyEmployee = await IsAssignableUserAsync(userId, cancellationToken);
             var visibleDealerCodes = await GetManagedDealerCodesForUserAsync(userId, cancellationToken);
-            query = query.Where(ticket =>
-                ticket.AssignedSuperAdminUserId == userId ||
-                (!string.IsNullOrWhiteSpace(dealerCode) && ticket.DealerCode == dealerCode) ||
-                visibleDealerCodes.Contains(ticket.DealerCode));
+            query = isHierarchyEmployee
+                ? query.Where(ticket => visibleDealerCodes.Contains(ticket.DealerCode))
+                : query.Where(ticket =>
+                    ticket.AssignedSuperAdminUserId == userId ||
+                    (!string.IsNullOrWhiteSpace(dealerCode) && ticket.DealerCode == dealerCode) ||
+                    visibleDealerCodes.Contains(ticket.DealerCode));
         }
         else if (adminDepartmentScope is not null)
         {
@@ -572,6 +640,32 @@ public sealed class SupportTicketRepository(
             query = query.Where(t => t.DealerCode == filterDealerCode);
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(t => t.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var searchTerm = search.Trim();
+            query = query.Where(ticket =>
+                ticket.TicketNumber.Contains(searchTerm) ||
+                ticket.DealerName.Contains(searchTerm) ||
+                ticket.DealerCode.Contains(searchTerm) ||
+                ticket.Category.Contains(searchTerm) ||
+                ticket.Subcategory.Contains(searchTerm) ||
+                ticket.Status.Contains(searchTerm) ||
+                ticket.Remarks.Contains(searchTerm));
+        }
+        if (fromDate.HasValue)
+        {
+            var from = new DateTimeOffset(
+                fromDate.Value.ToDateTime(TimeOnly.MinValue),
+                TimeSpan.FromMinutes(330));
+            query = query.Where(ticket => ticket.CreatedAt >= from);
+        }
+        if (toDate.HasValue)
+        {
+            var toExclusive = new DateTimeOffset(
+                toDate.Value.AddDays(1).ToDateTime(TimeOnly.MinValue),
+                TimeSpan.FromMinutes(330));
+            query = query.Where(ticket => ticket.CreatedAt < toExclusive);
+        }
 
         var count = await query.CountAsync(cancellationToken);
         var tickets = await query
@@ -596,13 +690,16 @@ public sealed class SupportTicketRepository(
             .Where(approval => ids.Contains(approval.TicketId))
             .OrderByDescending(approval => approval.CreatedAt)
             .ToListAsync(cancellationToken);
-        var historyTimes = await identityDb.SupportTicketHistory.AsNoTracking()
+        var histories = await identityDb.SupportTicketHistory.AsNoTracking()
             .Where(history => ids.Contains(history.TicketId))
-            .Select(history => new { history.TicketId, history.CreatedAt })
             .ToListAsync(cancellationToken);
         var unreadActivityCounts = new Dictionary<Guid, int>();
-        foreach (var history in historyTimes)
+        var latestActivities = new Dictionary<Guid, SupportTicketHistory>();
+        foreach (var history in histories)
         {
+            if (!latestActivities.TryGetValue(history.TicketId, out var latest) ||
+                history.CreatedAt > latest.CreatedAt)
+                latestActivities[history.TicketId] = history;
             if (!readStates.TryGetValue(history.TicketId, out var readState) ||
                 history.CreatedAt > readState.LastReadAt)
             {
@@ -621,7 +718,8 @@ public sealed class SupportTicketRepository(
                 Array.Empty<SupportTicketHistory>(),
                 approvals.FirstOrDefault(approval => approval.TicketId == ticket.Id),
                 readState is null || ticket.UpdatedAt > readState.LastReadAt,
-                unreadActivityCounts.GetValueOrDefault(ticket.Id));
+                unreadActivityCounts.GetValueOrDefault(ticket.Id),
+                latestActivities.GetValueOrDefault(ticket.Id));
         }).ToArray();
         return (views, count);
     }
@@ -631,7 +729,6 @@ public sealed class SupportTicketRepository(
         string userId,
         CancellationToken cancellationToken)
     {
-        await NormalizeOpenTicketAssignmentsAsync(cancellationToken);
         var ticket = await identityDb.SupportTickets.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == ticketId, cancellationToken);
         if (ticket is null)
@@ -682,9 +779,14 @@ public sealed class SupportTicketRepository(
                 : null;
         }
 
-        var visibleDealerCodes = string.IsNullOrWhiteSpace(dealerCode)
+        var isHierarchyEmployee = await IsAssignableUserAsync(userId, cancellationToken);
+        var visibleDealerCodes = isHierarchyEmployee || string.IsNullOrWhiteSpace(dealerCode)
             ? await GetManagedDealerCodesForUserAsync(userId, cancellationToken)
             : Array.Empty<string>();
+        if (isHierarchyEmployee)
+            return visibleDealerCodes.Contains(view.Ticket.DealerCode, StringComparer.OrdinalIgnoreCase)
+                ? view
+                : null;
         return
                string.Equals(view.Ticket.DealerCode, dealerCode, StringComparison.OrdinalIgnoreCase) ||
                string.Equals(view.Ticket.AssignedSuperAdminUserId, userId, StringComparison.Ordinal) ||
@@ -766,6 +868,9 @@ public sealed class SupportTicketRepository(
                         dealerCodes.Add(code);
                     break;
                 }
+                if (current.HierarchyOrder >=
+                    SupportTicketCatalog.GetHierarchyOrder(current.DepartmentName, "VP"))
+                    break;
 
                 var delegateId = await GetActiveActingManagerIdAsync(current.Id, cancellationToken);
                 var actingManager = delegateId.HasValue
@@ -1060,6 +1165,14 @@ public sealed class SupportTicketRepository(
     {
         identityDb.SupportTickets.Update(ticket);
         identityDb.SupportTicketHistory.AddRange(history);
+        await identityDb.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task UpdateEmailThreadAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken)
+    {
+        identityDb.SupportTickets.Update(ticket);
         await identityDb.SaveChangesAsync(cancellationToken);
     }
 

@@ -22,6 +22,18 @@ namespace DMS_BAPL_Api.Controllers
             _dealerMasterService = dealerMasterService;
 
         }
+
+        /// <summary>
+        /// Retrieves all dealers, similar to the BG Employee Get API.
+        /// </summary>
+        [HttpGet]
+        [ProducesResponseType(typeof(IEnumerable<DealerMaster>), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<IActionResult> Get()
+        {
+            var dealers = await _dealerMasterService.GetAllDealersAsync(null);
+            return Ok(dealers ?? new List<DealerMaster>());
+        }
         /// <summary>
         /// Creates a new dealer.
         /// </summary>

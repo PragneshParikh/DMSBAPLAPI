@@ -49,7 +49,12 @@ public interface ISupportTicketService
     Task<SupportTicketLookupsDto> GetLookupsAsync(
         string userId,
         bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetDealerOptionsAsync(
+        string userId,
+        bool isAdmin,
         CancellationToken cancellationToken);
     Task<CreateSupportTicketResponse> CreateAsync(
         string userId,
@@ -61,9 +66,13 @@ public interface ISupportTicketService
     Task<SupportTicketPageDto> GetPageAsync(
         string userId,
         bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         string? filterDealerCode,
         string? status,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? search,
         int page,
         int pageSize,
         CancellationToken cancellationToken);
@@ -86,6 +95,25 @@ public interface ISupportTicketService
         Guid ticketId,
         string actorUserId,
         bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketAssigneeDto>?> GetActivityRecipientsAsync(
+        Guid ticketId,
+        string actorUserId,
+        bool isAdmin,
+        bool isEmployee,
+        bool forSupportQuestion,
+        string? dealerCode,
+        CancellationToken cancellationToken);
+    Task<UpdateSupportTicketResponse?> AddActivityAsync(
+        Guid ticketId,
+        string activityType,
+        string message,
+        IReadOnlyList<string> recipientUserIds,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         CancellationToken cancellationToken);
     Task<SupportTicketDownload?> GetAttachmentAsync(
