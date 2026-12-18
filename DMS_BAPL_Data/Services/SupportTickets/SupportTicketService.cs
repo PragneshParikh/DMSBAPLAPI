@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Data.Services.EmailService;
+using MailKit.Net.Smtp;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -46,6 +47,7 @@ public sealed class SupportTicketService(
     public async Task<SupportTicketLookupsDto> GetLookupsAsync(
         string userId,
         bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         CancellationToken cancellationToken)
     {
@@ -53,6 +55,9 @@ public sealed class SupportTicketService(
         IReadOnlyList<SupportTicketLocationDto> locations = Array.Empty<SupportTicketLocationDto>();
         var isSupportAgent = !isAdmin &&
             await repository.IsAssignableUserAsync(userId, cancellationToken);
+        if (isEmployee && !isAdmin && !isSupportAgent)
+            throw new SupportTicketValidationException(
+                "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
         if (!isAdmin && !isSupportAgent)
         {
             if (string.IsNullOrWhiteSpace(dealerCode))
@@ -80,13 +85,29 @@ public sealed class SupportTicketService(
             .Where(category => category.Subcategories.Count > 0)
             .Select(MapCategoryLookup)
             .ToArray();
+        var canAskZsm = isAdmin &&
+            FilterConfiguredSupportAdmins(await repository.GetAssignableUsersAsync(cancellationToken))
+                .Any(user => user.User.Id.Equals(userId, StringComparison.Ordinal));
         return new SupportTicketLookupsDto(
             dealerDto,
             locations,
             categories,
             SupportTicketCatalog.Priorities,
             SupportTicketCatalog.Statuses,
-            isSupportAgent);
+            isSupportAgent,
+            canAskZsm);
+    }
+
+    public async Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetDealerOptionsAsync(
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(userId, cancellationToken)
+            : null;
+        return await repository.GetTicketDealerOptionsAsync(
+            userId, isAdmin, adminDepartmentScope, cancellationToken);
     }
 
     public async Task<IReadOnlyList<SupportTicketCategoryMasterDto>> GetCategoryMasterAsync(
@@ -276,18 +297,6 @@ public sealed class SupportTicketService(
             UpdatedAt = now
         };
 
-        var assignmentOptions = await repository.GetAssignmentOptionsAsync(ticket, cancellationToken);
-        var automaticAssignee = assignmentOptions.Users
-            .FirstOrDefault(user => user.HierarchyOrder < int.MaxValue);
-        if (automaticAssignee is null)
-            automaticAssignee = assignmentOptions.Users
-                .FirstOrDefault(user => user.RoleName.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase));
-        if (automaticAssignee is not null)
-        {
-            ticket.AssignedSuperAdminUserId = automaticAssignee.User.Id;
-            ticket.Status = "Assigned";
-        }
-
         var directory = Path.Combine(root, id.ToString("N"));
         try
         {
@@ -305,19 +314,35 @@ public sealed class SupportTicketService(
             throw;
         }
 
-        var creationRecipients = GetSuperAdminNotificationEmails()
-            .Concat(await repository.GetHierarchyCcEmailsAsync(ticket, cancellationToken))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        var notification = await NotifyAsync(
+        var hierarchyEmails = await repository.GetHierarchyCcEmailsAsync(ticket, cancellationToken);
+        if (hierarchyEmails.Count == 0)
+        {
+            logger.LogWarning(
+                "No hierarchy email recipients were resolved for ticket {TicketNumber}, dealer {DealerCode}, team {TeamName}.",
+                ticket.TicketNumber,
+                ticket.DealerCode,
+                ticket.TeamName);
+        }
+
+        var creationRecipients = await GetTicketNotificationRecipientsAsync(
+            ticket,
+            cancellationToken,
+            hierarchyEmails);
+        var notification = await NotifyTicketThreadAsync(
+            ticket,
             creationRecipients,
-            $"Support ticket {ticket.TicketNumber} created",
             BuildTicketEmailHtml(
                 ticket,
-                automaticAssignee is null
-                    ? "A new support ticket was created and is awaiting assignment."
-                    : "A new support ticket was automatically assigned.",
-                automaticAssignee),
+                "A new support ticket was created and is awaiting assignment.",
+                includeAssignment: false),
             cancellationToken);
+        notification = notification with
+        {
+            Message = $"{notification.Message} " +
+                      (hierarchyEmails.Count == 0
+                          ? "No mapped Commando/reporting-chain email addresses were resolved."
+                          : $"{hierarchyEmails.Count} mapped hierarchy email recipient(s) were included.")
+        };
 
         var view = await repository.GetTicketAsync(ticket.Id, userId, cancellationToken);
         return new CreateSupportTicketResponse(Map(view!), notification);
@@ -326,19 +351,30 @@ public sealed class SupportTicketService(
     public async Task<SupportTicketPageDto> GetPageAsync(
         string userId,
         bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         string? filterDealerCode,
         string? status,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? search,
         int page,
         int pageSize,
         CancellationToken cancellationToken)
     {
         var isSupportAgent = !isAdmin &&
             await repository.IsAssignableUserAsync(userId, cancellationToken);
+        if (isEmployee && !isAdmin && !isSupportAgent)
+            throw new SupportTicketValidationException(
+                "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
         if (!isAdmin && !isSupportAgent && string.IsNullOrWhiteSpace(dealerCode))
             throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
+        if (fromDate.HasValue && toDate.HasValue && fromDate.Value > toDate.Value)
+            throw new SupportTicketValidationException("The start date must be on or before the end date.");
         if (!string.IsNullOrWhiteSpace(status) && !SupportTicketCatalog.IsValidStatus(status))
             throw new SupportTicketValidationException("The requested ticket status is invalid.");
+        if (search?.Length > 100)
+            throw new SupportTicketValidationException("Ticket search must be 100 characters or fewer.");
 
         page = Math.Clamp(page, 1, 100000);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -349,14 +385,19 @@ public sealed class SupportTicketService(
             isAdmin,
             adminDepartmentScope,
             isAdmin || isSupportAgent ? null : dealerCode,
-            isAdmin ? filterDealerCode : null,
+            isAdmin || isSupportAgent ? filterDealerCode : null,
             string.IsNullOrWhiteSpace(status) ? null : SupportTicketCatalog.CanonicalStatus(status),
+            fromDate,
+            toDate,
+            string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
             userId,
             page,
             pageSize,
             cancellationToken);
         return new SupportTicketPageDto(
-            result.Tickets.Select(Map).ToArray(),
+            result.Tickets.Select(view => Map(
+                view,
+                hideInternalAssignee: !isAdmin && !isSupportAgent && !isEmployee)).ToArray(),
             result.TotalCount,
             page,
             pageSize);
@@ -374,7 +415,7 @@ public sealed class SupportTicketService(
             : null;
         var view = await repository.GetScopedTicketAsync(
             ticketId, userId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
-        return view is null ? null : Map(view);
+        return view is null ? null : Map(view, hideInternalAssignee: !isAdmin && !string.IsNullOrWhiteSpace(dealerCode));
     }
 
     public async Task<IReadOnlyList<SupportTicketNotificationItemDto>> GetNotificationsAsync(
@@ -397,6 +438,9 @@ public sealed class SupportTicketService(
             isAdmin || isSupportAgent ? null : dealerCode,
             null,
             null,
+            null,
+            null,
+            null,
             userId,
             1,
             100,
@@ -412,7 +456,8 @@ public sealed class SupportTicketService(
                 view.Ticket.TeamName,
                 view.Ticket.Status,
                 view.Ticket.UpdatedAt,
-                view.UnreadActivityCount))
+                view.UnreadActivityCount,
+                GetLatestActivitySummary(view.LatestActivity)))
             .ToArray();
     }
 
@@ -444,16 +489,177 @@ public sealed class SupportTicketService(
             return null;
 
         var options = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        var assignees = FilterConfiguredSupportAdmins(options.Users);
         return new SupportTicketAssignmentOptionsDto(
             options.DepartmentName,
             options.ZoneNames,
-            options.Users.Select(user => new SupportTicketAssigneeDto(
+            assignees.Select(user => new SupportTicketAssigneeDto(
                 user.User.Id,
                 user.DisplayName,
                 user.PhoneNumber,
                 user.RoleName,
                 user.HierarchyOrder)).ToArray(),
             options.HasHierarchyMapping);
+    }
+
+    public async Task<IReadOnlyList<SupportTicketAssigneeDto>?> GetActivityRecipientsAsync(
+        Guid ticketId,
+        string actorUserId,
+        bool isAdmin,
+        bool isEmployee,
+        bool forSupportQuestion,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+
+        var isHierarchyEmployee = !isAdmin &&
+            await repository.IsAssignableUserAsync(actorUserId, cancellationToken);
+        if (!isAdmin && (!isEmployee || !isHierarchyEmployee))
+            throw new SupportTicketValidationException("Only a mapped employee or support administrator can add ticket updates.");
+        if (forSupportQuestion && !isAdmin)
+            throw new SupportTicketValidationException("Only a support administrator can ask the ZSM a question.");
+        if (!forSupportQuestion && isAdmin)
+            throw new SupportTicketValidationException("Support administrators can only send a question to a mapped ZSM.");
+        if (forSupportQuestion &&
+            !FilterConfiguredSupportAdmins(await repository.GetAssignableUsersAsync(cancellationToken))
+                .Any(user => user.User.Id.Equals(actorUserId, StringComparison.Ordinal)))
+            throw new SupportTicketValidationException("Only a configured support administrator can ask the ZSM a question.");
+
+        var recipients = await repository.GetTicketHierarchyRecipientsAsync(
+            view.Ticket,
+            actorUserId,
+            zsmOnly: forSupportQuestion,
+            cancellationToken: cancellationToken);
+        return recipients
+            .Select(user => new SupportTicketAssigneeDto(
+                user.User.Id,
+                user.DisplayName,
+                user.PhoneNumber,
+                user.RoleName,
+                user.HierarchyOrder))
+            .ToArray();
+    }
+
+    public async Task<UpdateSupportTicketResponse?> AddActivityAsync(
+        Guid ticketId,
+        string activityType,
+        string message,
+        IReadOnlyList<string> recipientUserIds,
+        string actorUserId,
+        string actorDisplayName,
+        bool isAdmin,
+        bool isEmployee,
+        string? dealerCode,
+        CancellationToken cancellationToken)
+    {
+        var adminDepartmentScope = isAdmin
+            ? await repository.GetAdminDepartmentScopeAsync(actorUserId, cancellationToken)
+            : null;
+        var view = await repository.GetScopedTicketAsync(
+            ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
+        if (view is null)
+            return null;
+        if (string.IsNullOrWhiteSpace(message) || message.Trim().Length > 2000)
+            throw new SupportTicketValidationException("A message is required and must be at most 2000 characters.");
+
+        var isHierarchyEmployee = !isAdmin &&
+            await repository.IsAssignableUserAsync(actorUserId, cancellationToken);
+        if (!isAdmin && (!isEmployee || !isHierarchyEmployee))
+            throw new SupportTicketValidationException("Only a mapped employee or support administrator can add ticket updates.");
+
+        var normalizedType = activityType.Trim();
+        IReadOnlyList<SupportTicketAssignableUser> allowedRecipients;
+        if (normalizedType == "EmployeeRemark")
+        {
+            if (isAdmin || recipientUserIds.Count != 0)
+                throw new SupportTicketValidationException("An employee remark does not have recipients.");
+            allowedRecipients = Array.Empty<SupportTicketAssignableUser>();
+        }
+        else if (normalizedType == "AskSuperior" && isEmployee && !isAdmin)
+        {
+            allowedRecipients = await repository.GetTicketHierarchyRecipientsAsync(
+                view.Ticket, actorUserId, zsmOnly: false, cancellationToken: cancellationToken);
+            if (recipientUserIds.Count == 0)
+                throw new SupportTicketValidationException("Select at least one mapped manager to ask.");
+        }
+        else if (normalizedType == "SupportQuestion" && isAdmin)
+        {
+            if (!FilterConfiguredSupportAdmins(await repository.GetAssignableUsersAsync(cancellationToken))
+                    .Any(user => user.User.Id.Equals(actorUserId, StringComparison.Ordinal)))
+                throw new SupportTicketValidationException("Only a configured support administrator can ask the ZSM a question.");
+            allowedRecipients = await repository.GetTicketHierarchyRecipientsAsync(
+                view.Ticket, actorUserId, zsmOnly: true, cancellationToken: cancellationToken);
+            if (recipientUserIds.Count != 1)
+                throw new SupportTicketValidationException("Select one mapped ZSM to ask.");
+        }
+        else
+        {
+            throw new SupportTicketValidationException("This update type is not available to your account.");
+        }
+
+        var requestedIds = recipientUserIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (requestedIds.Length != recipientUserIds.Count ||
+            requestedIds.Any(id => allowedRecipients.All(user => user.User.Id != id)))
+            throw new SupportTicketValidationException("One or more selected recipients are outside this ticket's reporting hierarchy.");
+
+        var selectedRecipients = allowedRecipients
+            .Where(user => requestedIds.Contains(user.User.Id, StringComparer.Ordinal))
+            .ToArray();
+        var names = string.Join(", ", selectedRecipients.Select(user => user.DisplayName));
+        if (names.Length > 500)
+            throw new SupportTicketValidationException("The selected reporting names exceed the activity limit.");
+        var eventType = normalizedType switch
+        {
+            "EmployeeRemark" => "EmployeeRemark",
+            "AskSuperior" => "SuperiorQuestion",
+            "SupportQuestion" => "SupportQuestion",
+            _ => throw new SupportTicketValidationException("This update type is not available to your account.")
+        };
+        var now = DateTimeOffset.UtcNow;
+        view.Ticket.UpdatedAt = now;
+        await repository.UpdateAsync(
+            view.Ticket,
+            [MakeHistory(
+                view.Ticket,
+                eventType,
+                null,
+                string.IsNullOrEmpty(names) ? null : names,
+                actorUserId,
+                actorDisplayName,
+                message.Trim())],
+            cancellationToken);
+
+        var additionalEmails = selectedRecipients
+            .Select(user => user.Email)
+            .Where(email => !string.IsNullOrWhiteSpace(email))
+            .Cast<string>();
+        var recipients = (await GetTicketNotificationRecipientsAsync(view.Ticket, cancellationToken))
+            .Concat(additionalEmails)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var label = normalizedType switch
+        {
+            "EmployeeRemark" => "employee remark added",
+            "AskSuperior" => "a question was sent to the reporting manager",
+            "SupportQuestion" => "support asked the ZSM a question",
+            _ => "updated"
+        };
+        var notification = await NotifyTicketThreadAsync(
+            view.Ticket,
+            recipients,
+            BuildTicketEmailHtml(view.Ticket, $"Ticket {label}.", view.AssignedUser, message.Trim()),
+            cancellationToken);
+        var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
+        return new UpdateSupportTicketResponse(Map(updated!), notification);
     }
 
     public async Task<SupportTicketDownload?> GetAttachmentAsync(
@@ -521,12 +727,12 @@ public sealed class SupportTicketService(
             else
             {
                 var options = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
-                assignee = options.Users
+                assignee = FilterConfiguredSupportAdmins(options.Users)
                     .FirstOrDefault(user => user.User.Id.Equals(requestedAssigneeId, StringComparison.Ordinal));
             }
             if (assignee is null)
                 throw new SupportTicketValidationException(
-                    "The selected owner is not a SuperAdmin or an active employee in this dealer's mapped hierarchy.");
+                    "The selected owner is not one of the configured support administrators.");
         }
 
         view.Ticket.AssignedSuperAdminUserId = assignee?.User.Id;
@@ -557,13 +763,12 @@ public sealed class SupportTicketService(
                 actorDisplayName));
         await repository.UpdateAsync(view.Ticket, history, cancellationToken);
 
-        var assignmentRecipients = GetSuperAdminNotificationEmails()
-            .Concat(await repository.GetHierarchyCcEmailsAsync(view.Ticket, cancellationToken))
+        var assignmentRecipients = (await GetTicketNotificationRecipientsAsync(view.Ticket, cancellationToken))
             .Append(assignee?.Email ?? string.Empty)
             .Distinct(StringComparer.OrdinalIgnoreCase);
-        var notification = await NotifyAsync(
+        var notification = await NotifyTicketThreadAsync(
+            view.Ticket,
             assignmentRecipients,
-            $"Support ticket {view.Ticket.TicketNumber} assignment updated",
             BuildTicketEmailHtml(view.Ticket, "The ticket assignment was updated.", assignee),
             cancellationToken);
         var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
@@ -636,8 +841,8 @@ public sealed class SupportTicketService(
             cancellationToken);
 
         var notification = await NotifyAssignedUserAsync(
+            view.Ticket,
             nextApprover.Email,
-            $"Approval requested for support ticket {view.Ticket.TicketNumber}",
             BuildTicketEmailHtml(view.Ticket, "An approval was requested; ticket work is not blocked.", view.AssignedUser, reason),
             cancellationToken);
         var updated = await repository.GetTicketAsync(ticketId, actorUserId, cancellationToken);
@@ -723,8 +928,8 @@ public sealed class SupportTicketService(
                 ?.Email;
         }
         var notification = await NotifyAssignedUserAsync(
+            view.Ticket,
             recipient,
-            $"Approval {approval.Status.ToLowerInvariant()} for support ticket {view.Ticket.TicketNumber}",
             BuildTicketEmailHtml(
                 view.Ticket,
                 nextApprover is null
@@ -766,6 +971,8 @@ public sealed class SupportTicketService(
 
         var newStatus = SupportTicketCatalog.CanonicalStatus(status);
         var previousStatus = view.Ticket.Status;
+        if (!isAdmin && await repository.IsAssignableUserAsync(actorUserId, cancellationToken))
+            throw new SupportTicketValidationException("Employees can add remarks and questions but cannot change ticket status.");
         if (!isAdmin &&
             !string.Equals(view.Ticket.AssignedSuperAdminUserId, actorUserId, StringComparison.Ordinal))
             throw new SupportTicketValidationException("Only the assigned support user can update this ticket.");
@@ -865,8 +1072,8 @@ public sealed class SupportTicketService(
             [MakeHistory(view.Ticket, "ReopenRequested", previousStatus, "Reopened", actorUserId, actorDisplayName, reason.Trim())],
             cancellationToken);
         var notification = await NotifyAssignedUserAsync(
+            view.Ticket,
             view.AssignedUser?.Email,
-            $"Support ticket {view.Ticket.TicketNumber} reopen requested",
             BuildTicketEmailHtml(
                 view.Ticket,
                 "The dealer requested that this ticket be reopened.",
@@ -942,9 +1149,10 @@ public sealed class SupportTicketService(
         string? note,
         CancellationToken cancellationToken)
     {
-        return await NotifyAssignedUserAsync(
-            assignedUser?.Email,
-            $"Support ticket {ticket.TicketNumber} {eventLabel}",
+        var recipients = await GetTicketNotificationRecipientsAsync(ticket, cancellationToken);
+        return await NotifyTicketThreadAsync(
+            ticket,
+            recipients,
             BuildTicketEmailHtml(ticket, $"Ticket {eventLabel}.", assignedUser, note),
             cancellationToken);
     }
@@ -953,7 +1161,8 @@ public sealed class SupportTicketService(
         SupportTicket ticket,
         string eventDescription,
         SupportTicketAssignableUser? assignedUser = null,
-        string? note = null)
+        string? note = null,
+        bool includeAssignment = true)
     {
         var rows = new List<(string Label, string? Value)>
         {
@@ -969,10 +1178,13 @@ public sealed class SupportTicketService(
             ("Support team", ticket.TeamName),
             ("Priority", ticket.Priority),
             ("Status", ticket.Status),
-            ("Assigned to", assignedUser?.DisplayName ?? "Not assigned"),
-            ("Assignee mobile", assignedUser?.PhoneNumber ?? "Not available"),
             ("Remarks", string.IsNullOrWhiteSpace(ticket.Remarks) ? "Not provided" : ticket.Remarks)
         };
+        if (includeAssignment)
+        {
+            rows.Insert(rows.Count - 1, ("Assigned to", assignedUser?.DisplayName ?? "Not assigned"));
+            rows.Insert(rows.Count - 1, ("Assignee mobile", assignedUser?.PhoneNumber ?? "Not available"));
+        }
         if (!string.IsNullOrWhiteSpace(note))
             rows.Add(("Update details", note.Trim()));
 
@@ -1016,20 +1228,15 @@ public sealed class SupportTicketService(
         return $"{portalRoot}/support/tickets?ticketId={Uri.EscapeDataString(ticketId.ToString("D"))}";
     }
 
-    private Task<SupportTicketNotificationDto> NotifyAssignedUserAsync(
+    private async Task<SupportTicketNotificationDto> NotifyAssignedUserAsync(
+        SupportTicket ticket,
         string? assignedUserEmail,
-        string subject,
         string html,
         CancellationToken cancellationToken)
     {
-        if (!IsEmail(assignedUserEmail))
-            return Task.FromResult(new SupportTicketNotificationDto(
-                "notConfigured",
-                0,
-                0,
-                "No valid email recipient is available."));
-
-        return NotifyAsync([assignedUserEmail!], subject, html, cancellationToken);
+        var recipients = (await GetTicketNotificationRecipientsAsync(ticket, cancellationToken))
+            .Append(assignedUserEmail ?? string.Empty);
+        return await NotifyTicketThreadAsync(ticket, recipients, html, cancellationToken);
     }
 
     private string[] GetSuperAdminNotificationEmails() =>
@@ -1037,12 +1244,56 @@ public sealed class SupportTicketService(
             .GetChildren()
             .Select(item => item.Value?.Trim())
             .Where(IsEmail)
+            .Select(email => email!)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-    private async Task<SupportTicketNotificationDto> NotifyAsync(
+    private SupportTicketAssignableUser[] FilterConfiguredSupportAdmins(
+        IReadOnlyList<SupportTicketAssignableUser> users)
+    {
+        var configuredEmails = GetConfiguredSupportAdminAssignees()
+            .Select(assignee => NormalizeEmail(assignee.Email))
+            .ToHashSet(StringComparer.Ordinal);
+        var configuredNames = GetConfiguredSupportAdminAssignees()
+            .ToDictionary(assignee => NormalizeEmail(assignee.Email), assignee => assignee.DisplayName);
+        return users
+            .Where(user => user.RoleName.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase) &&
+                           IsEmail(user.Email) &&
+                           configuredEmails.Contains(NormalizeEmail(user.Email!)))
+            .Select(user => user with
+            {
+                DisplayName = configuredNames.GetValueOrDefault(NormalizeEmail(user.Email!)) ?? user.DisplayName
+            })
+            .ToArray();
+    }
+
+    private IReadOnlyList<(string Email, string DisplayName)> GetConfiguredSupportAdminAssignees() =>
+        configuration.GetSection("SupportTickets:SuperAdminAssignees")
+            .GetChildren()
+            .Select(item => (
+                Email: item["Email"]?.Trim() ?? string.Empty,
+                DisplayName: item["DisplayName"]?.Trim() ?? string.Empty))
+            .Where(item => IsEmail(item.Email) && item.DisplayName.Length > 0)
+            .ToArray();
+
+    private async Task<string[]> GetTicketNotificationRecipientsAsync(
+        SupportTicket ticket,
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? hierarchyEmails = null)
+    {
+        hierarchyEmails ??= await repository.GetHierarchyCcEmailsAsync(ticket, cancellationToken);
+        return GetSuperAdminNotificationEmails()
+            .Concat(hierarchyEmails)
+            .Append(ticket.DealerEmail)
+            .Where(IsEmail)
+            .Select(email => email!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private async Task<SupportTicketNotificationDto> NotifyTicketThreadAsync(
+        SupportTicket ticket,
         IEnumerable<string> recipients,
-        string subject,
         string html,
         CancellationToken cancellationToken)
     {
@@ -1051,42 +1302,99 @@ public sealed class SupportTicketService(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (addresses.Length == 0)
-            return new SupportTicketNotificationDto("notConfigured", 0, 0, "No valid email recipients are configured.");
+            return new SupportTicketNotificationDto(
+                "notConfigured", 0, 0, "No valid email recipients are configured.");
 
-        var sent = 0;
-        var failed = 0;
-        foreach (var address in addresses)
+        var existingThread = string.IsNullOrWhiteSpace(ticket.EmailThreadProvider)
+            ? null
+            : new EmailThreadReference(
+                ticket.EmailThreadProvider,
+                ticket.EmailThreadRootId,
+                ticket.EmailThreadLatestId,
+                ticket.EmailThreadConversationId);
+        EmailThreadReference thread;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
+            thread = await emailService.SendThreadedEmailAsync(
+                addresses,
+                Array.Empty<string>(),
+                $"Support ticket {ticket.TicketNumber}",
+                html,
+                existingThread,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            var cause = exception.GetBaseException();
+            var failureCode = cause switch
             {
-                await emailService.SendEmailAsync(address, subject, html);
-                sent++;
-            }
-            catch (Exception exception)
-            {
-                failed++;
-                logger.LogError(exception, "Support ticket email notification failed for configured recipient.");
-            }
+                System.Net.Http.HttpRequestException httpException when httpException.StatusCode.HasValue =>
+                    $"HTTP {(int)httpException.StatusCode.Value}",
+                SmtpCommandException smtpException => $"SMTP {smtpException.StatusCode}",
+                _ => cause.GetType().Name
+            };
+            var failureGuidance = cause is System.Net.Http.HttpRequestException
+                { StatusCode: System.Net.HttpStatusCode.Forbidden }
+                ? "Check Microsoft Graph Mail.ReadWrite and Mail.Send application permissions, admin consent, and access to the configured sender mailbox."
+                : "Check the API log for details.";
+            logger.LogError(
+                exception,
+                "Support ticket email send failed for {TicketNumber} ({FailureCode}).",
+                ticket.TicketNumber,
+                failureCode);
+            return new SupportTicketNotificationDto(
+                "failed",
+                0,
+                addresses.Length,
+                $"The email provider could not send the notification ({failureCode}) for ticket {ticket.TicketNumber}. {failureGuidance}");
         }
 
-        return failed == 0
-            ? new SupportTicketNotificationDto(
+        ticket.EmailThreadProvider = thread.Provider;
+        ticket.EmailThreadRootId = thread.RootId;
+        ticket.EmailThreadLatestId = thread.LatestId;
+        ticket.EmailThreadConversationId = thread.ConversationId;
+        try
+        {
+            await repository.UpdateEmailThreadAsync(ticket, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Email was sent for {TicketNumber}, but its thread reference could not be saved.",
+                ticket.TicketNumber);
+            return new SupportTicketNotificationDto(
                 "sent",
-                sent,
+                addresses.Length,
                 0,
-                $"Email notification sent to {sent} recipient(s).")
-            : new SupportTicketNotificationDto(
-                sent == 0 ? "failed" : "partialFailure",
-                sent,
-                failed,
-                $"Email notification delivery failed for {failed} recipient(s). The ticket change was saved.");
+                "Email was sent, but its thread reference could not be saved; later updates may not appear as replies.");
+        }
+
+        return new SupportTicketNotificationDto(
+            "sent", addresses.Length, 0, $"Sent one threaded email update to {addresses.Length} recipient(s).");
     }
 
-    private SupportTicketDto Map(SupportTicketViewData view)
+    private SupportTicketDto Map(SupportTicketViewData view, bool hideInternalAssignee = false)
     {
         var ticket = view.Ticket;
         var assignee = view.AssignedUser;
+        var configuredSupportDisplayName = assignee is null
+            ? null
+            : GetConfiguredSupportAdminAssignees()
+                .Where(candidate => NormalizeEmail(candidate.Email) ==
+                    NormalizeEmail(assignee.Email ?? string.Empty))
+                .Select(candidate => candidate.DisplayName)
+                .FirstOrDefault();
+        if (hideInternalAssignee && configuredSupportDisplayName is null)
+            assignee = null;
         return new SupportTicketDto(
             ticket.Id,
             ticket.TicketNumber,
@@ -1107,9 +1415,9 @@ public sealed class SupportTicketService(
             ticket.Status,
             assignee is null ? null : new SupportTicketAssigneeDetailsDto(
                 assignee.User.Id,
-                assignee.DisplayName,
+                configuredSupportDisplayName ?? assignee.DisplayName,
                 assignee.PhoneNumber,
-                assignee.RoleName),
+                configuredSupportDisplayName is null ? assignee.RoleName : "DMS Support Team"),
             view.Attachments.Select(attachment => new SupportTicketAttachmentDto(
                 attachment.Id,
                 attachment.OriginalFileName,
@@ -1137,6 +1445,17 @@ public sealed class SupportTicketService(
             view.UnreadActivityCount,
             ticket.CreatedAt,
             ticket.UpdatedAt);
+    }
+
+    private static string? GetLatestActivitySummary(SupportTicketHistory? activity)
+    {
+        if (activity is null)
+            return null;
+        if (!string.IsNullOrWhiteSpace(activity.Note))
+            return activity.Note;
+        return string.IsNullOrWhiteSpace(activity.ToValue)
+            ? activity.EventType
+            : $"{activity.EventType}: {activity.ToValue}";
     }
 
     private static bool IsAllowedStatusTransition(string currentStatus, string newStatus) =>
@@ -1318,6 +1637,8 @@ public sealed class SupportTicketService(
 
     private static int CountWords(string value) =>
         value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
+    private static string NormalizeEmail(string email) => email.Trim().ToUpperInvariant();
 
     private static bool IsEmail(string? value) =>
         !string.IsNullOrWhiteSpace(value) &&

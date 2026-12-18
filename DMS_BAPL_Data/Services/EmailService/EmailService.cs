@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ContentType = MimeKit.ContentType;
@@ -94,6 +95,59 @@ namespace DMS_BAPL_Data.Services.EmailService
 
         public Task SendEmailAsync(string toEmail, string subject, string htmlMessage) =>
             SendEmailAsync([toEmail], Array.Empty<string>(), subject, htmlMessage, CancellationToken.None);
+
+        public async Task<EmailThreadReference> SendThreadedEmailAsync(
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
+            string subject,
+            string htmlMessage,
+            EmailThreadReference? thread,
+            CancellationToken cancellationToken)
+        {
+            var toRecipients = NormalizeRecipients(toEmails);
+            if (toRecipients.Length == 0)
+                throw new ArgumentException("At least one valid To address is required.", nameof(toEmails));
+            var toSet = toRecipients.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var ccRecipients = NormalizeRecipients(ccEmails)
+                .Where(address => !toSet.Contains(address))
+                .ToArray();
+            var cfg = await GetActiveConfigAsync(cancellationToken);
+
+            if (string.Equals(cfg.Provider, "Graph", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(cfg.TenantId))
+            {
+                return await SendThreadedViaGraphAsync(
+                    cfg, toRecipients, ccRecipients, subject, htmlMessage, thread, cancellationToken);
+            }
+
+            if (thread is not null && !thread.Provider.Equals("Smtp", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The configured email provider changed during this ticket's email thread.");
+
+            var email = CreateMessage(
+                cfg.SenderAddress ?? _config["Email:From"]!,
+                toRecipients,
+                ccRecipients,
+                thread is null || subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
+                    ? subject
+                    : $"Re: {subject}");
+            email.MessageId = MimeKit.Utils.MimeUtils.GenerateMessageId();
+            if (thread is not null && !string.IsNullOrWhiteSpace(thread.LatestId))
+            {
+                email.InReplyTo = thread.LatestId;
+                if (!string.IsNullOrWhiteSpace(thread.RootId))
+                    email.References.Add(thread.RootId);
+                if (!thread.LatestId.Equals(thread.RootId, StringComparison.OrdinalIgnoreCase))
+                    email.References.Add(thread.LatestId);
+            }
+            email.Body = new TextPart(MimeKit.Text.TextFormat.Html) { Text = htmlMessage };
+            await SendSmtpAsync(cfg, email, cancellationToken);
+
+            return new EmailThreadReference(
+                "Smtp",
+                thread?.RootId ?? email.MessageId,
+                email.MessageId,
+                null);
+        }
 
         public async Task SendEmailAsync(
             IReadOnlyCollection<string> toEmails,
@@ -223,6 +277,124 @@ namespace DMS_BAPL_Data.Services.EmailService
             }
         }
 
+        private async Task<EmailThreadReference> SendThreadedViaGraphAsync(
+            ActiveEmailConfig cfg,
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
+            string subject,
+            string htmlMessage,
+            EmailThreadReference? thread,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(cfg.SenderAddress))
+                throw new InvalidOperationException("The Microsoft Graph email sender address is not configured.");
+            if (thread is not null &&
+                (!thread.Provider.Equals("Graph", StringComparison.OrdinalIgnoreCase) ||
+                 string.IsNullOrWhiteSpace(thread.LatestId)))
+                throw new InvalidOperationException("The configured email provider changed during this ticket's email thread.");
+
+            var credential = new ClientSecretCredential(cfg.TenantId, cfg.ClientId, cfg.ClientSecret);
+            var token = await credential.GetTokenAsync(
+                new TokenRequestContext(new[] { "https://graph.microsoft.com/.default" }),
+                cancellationToken);
+            var sender = Uri.EscapeDataString(cfg.SenderAddress);
+            var client = _httpClientFactory.CreateClient();
+            string draftId;
+            var conversationId = thread?.ConversationId;
+            var rootId = thread?.RootId;
+
+            if (thread is null)
+            {
+                var message = new
+                {
+                    subject,
+                    body = new { contentType = "HTML", content = htmlMessage },
+                    toRecipients = toEmails.Select(address => new { emailAddress = new { address } }),
+                    ccRecipients = ccEmails.Select(address => new { emailAddress = new { address } })
+                };
+                using var createRequest = CreateGraphRequest(
+                    HttpMethod.Post,
+                    $"https://graph.microsoft.com/v1.0/users/{sender}/messages",
+                    token.Token);
+                createRequest.Content = JsonContent.Create(message);
+                using var createResponse = await client.SendAsync(createRequest, cancellationToken);
+                using var created = await ReadGraphResponseAsync(createResponse, cancellationToken);
+                draftId = created.RootElement.GetProperty("id").GetString()
+                    ?? throw new InvalidOperationException("Microsoft Graph did not return the draft message ID.");
+                conversationId = created.RootElement.TryGetProperty("conversationId", out var conversation)
+                    ? conversation.GetString()
+                    : null;
+                rootId = draftId;
+            }
+            else
+            {
+                using var replyRequest = CreateGraphRequest(
+                    HttpMethod.Post,
+                    $"https://graph.microsoft.com/v1.0/users/{sender}/messages/{Uri.EscapeDataString(thread.LatestId!)}/createReply",
+                    token.Token);
+                using var replyResponse = await client.SendAsync(replyRequest, cancellationToken);
+                using var reply = await ReadGraphResponseAsync(replyResponse, cancellationToken);
+                draftId = reply.RootElement.GetProperty("id").GetString()
+                    ?? throw new InvalidOperationException("Microsoft Graph did not return the reply draft ID.");
+                if (string.IsNullOrWhiteSpace(conversationId) &&
+                    reply.RootElement.TryGetProperty("conversationId", out var conversation))
+                    conversationId = conversation.GetString();
+
+                var replyMessage = new
+                {
+                    body = new { contentType = "HTML", content = htmlMessage },
+                    toRecipients = toEmails.Select(address => new { emailAddress = new { address } }),
+                    ccRecipients = ccEmails.Select(address => new { emailAddress = new { address } })
+                };
+                using var updateRequest = CreateGraphRequest(
+                    HttpMethod.Patch,
+                    $"https://graph.microsoft.com/v1.0/users/{sender}/messages/{Uri.EscapeDataString(draftId)}",
+                    token.Token);
+                updateRequest.Content = JsonContent.Create(replyMessage);
+                using var updateResponse = await client.SendAsync(updateRequest, cancellationToken);
+                await EnsureGraphSuccessAsync(updateResponse, cancellationToken);
+            }
+
+            using var sendRequest = CreateGraphRequest(
+                HttpMethod.Post,
+                $"https://graph.microsoft.com/v1.0/users/{sender}/messages/{Uri.EscapeDataString(draftId)}/send",
+                token.Token);
+            using var sendResponse = await client.SendAsync(sendRequest, cancellationToken);
+            await EnsureGraphSuccessAsync(sendResponse, cancellationToken);
+
+            return new EmailThreadReference("Graph", rootId, draftId, conversationId);
+        }
+
+        private static HttpRequestMessage CreateGraphRequest(HttpMethod method, string uri, string token)
+        {
+            var request = new HttpRequestMessage(method, uri);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.TryAddWithoutValidation("Prefer", "IdType=\"ImmutableId\"");
+            return request;
+        }
+
+        private static async Task<JsonDocument> ReadGraphResponseAsync(
+            HttpResponseMessage response,
+            CancellationToken cancellationToken)
+        {
+            await EnsureGraphSuccessAsync(response, cancellationToken);
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        }
+
+        private static async Task EnsureGraphSuccessAsync(
+            HttpResponseMessage response,
+            CancellationToken cancellationToken)
+        {
+            if (response.IsSuccessStatusCode)
+                return;
+
+            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new HttpRequestException(
+                $"Microsoft Graph email request failed with status {(int)response.StatusCode}: {responseBody}",
+                null,
+                response.StatusCode);
+        }
+
         private static MimeMessage CreateMessage(
             string fromEmail,
             IEnumerable<string> toEmails,
@@ -248,6 +420,11 @@ namespace DMS_BAPL_Data.Services.EmailService
 
         private static async Task SendSmtpAsync(ActiveEmailConfig cfg, MimeMessage email, CancellationToken cancellationToken)
         {
+            if (string.IsNullOrWhiteSpace(cfg.SmtpHost) ||
+                string.IsNullOrWhiteSpace(cfg.SmtpUser) ||
+                string.IsNullOrWhiteSpace(cfg.SmtpPass))
+                throw new InvalidOperationException("The SMTP host, username, and password must be configured.");
+
             using var smtp = new SmtpClient();
             smtp.CheckCertificateRevocation = false;
             await smtp.ConnectAsync(cfg.SmtpHost, cfg.SmtpPort, SecureSocketOptions.StartTls, cancellationToken);
