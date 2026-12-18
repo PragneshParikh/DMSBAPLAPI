@@ -816,12 +816,17 @@ namespace DMS_BAPL_Api.Controllers
                                     .Where(r => !r.Equals("Employee", StringComparison.OrdinalIgnoreCase))
                                     .ToList();
                 var role = functionalRoles.FirstOrDefault() ?? roles.FirstOrDefault() ?? "";
+                var isEmployeeLogin = roles.Any(r => r.Equals("Employee", StringComparison.OrdinalIgnoreCase));
 
                 string dealerCode = null;
                 string employeeCode = null;
+                string bgEmployeeCode = null;
                 string mappedZones = null;
+                string employeeName = null;
+                string employeeDesignation = null;
+                var employeeRoles = new List<string>();
 
-                if (roles.Contains("Employee"))
+                if (isEmployeeLogin)
                 {
                     // single call resolves BG-employee-first, employee-fallback,
                     // normalizing the lookup email on both sides
@@ -832,7 +837,11 @@ namespace DMS_BAPL_Api.Controllers
 
                     dealerCode = loginInfo.DealerCode;
                     employeeCode = loginInfo.EmployeeCode;
+                    bgEmployeeCode = loginInfo.BgEmployeeCode;
                     mappedZones = loginInfo.MappedZones;
+                    employeeName = loginInfo.DisplayName;
+                    employeeDesignation = loginInfo.Designation;
+                    employeeRoles = loginInfo.Roles;
                 }
                 else
                 {
@@ -857,12 +866,16 @@ namespace DMS_BAPL_Api.Controllers
                     userName = user.Email,
                     dealerCode = dealerCode,
                     employeeCode = employeeCode,
+                    bgEmployeeCode = bgEmployeeCode,
                     mappedZones = mappedZones,
+                    employeeRoles = employeeRoles,
+                    employeeDesignation = employeeDesignation,
                     lastLoginDate = previousLoginDate,
                     token = token,
                     role = role,
                     roles = functionalRoles,
-                    compName = dealerInfo?.Compname,
+                    compName = isEmployeeLogin ? null : dealerInfo?.Compname,
+                    employeeName = employeeName,
                     status = "success",
                     message = "Login successful"
                 });
@@ -1202,7 +1215,11 @@ namespace DMS_BAPL_Api.Controllers
         private record EmployeeLoginInfo(
             string DealerCode,
             string EmployeeCode,
+            string BgEmployeeCode,
             string MappedZones,
+            string DisplayName,
+            List<string> Roles,
+            string? Designation,
             bool IsActive,
             bool Found
         );
@@ -1212,16 +1229,35 @@ namespace DMS_BAPL_Api.Controllers
             var normalizedEmail = email?.Trim().ToLowerInvariant();
 
             if (string.IsNullOrWhiteSpace(normalizedEmail))
-                return new EmployeeLoginInfo(null, null, null, false, Found: false);
+                return new EmployeeLoginInfo(null, null, null, null, null, new List<string>(), null, false, Found: false);
 
             var bgEmployee = await _bgEmployeeMasterService.GetByEmail(normalizedEmail);
 
             if (bgEmployee != null)
             {
+                var designation = await _context.DesignationMasters
+                    .AsNoTracking()
+                    .Where(item => item.DesignationId == bgEmployee.DesignationId)
+                    .Select(item => item.DesignationName)
+                    .FirstOrDefaultAsync();
+
+                var mappedRoles = await _context.BgEmployeeRoleMappings
+                    .AsNoTracking()
+                    .Where(mapping => mapping.BgEmployeeId == bgEmployee.Id)
+                    .OrderBy(mapping => mapping.Category)
+                    .ThenBy(mapping => mapping.RoleName)
+                    .Select(mapping => mapping.RoleName)
+                    .Distinct()
+                    .ToListAsync();
+
                 return new EmployeeLoginInfo(
                     DealerCode: bgEmployee.DealerCode,
                     EmployeeCode: bgEmployee.EmployeeCode,
+                    BgEmployeeCode: bgEmployee.EmployeeCode,
                     MappedZones: bgEmployee.MappedZones,
+                    DisplayName: $"{bgEmployee.FirstName} {bgEmployee.LastName}".Trim(),
+                    Roles: mappedRoles,
+                    Designation: designation,
                     IsActive: bgEmployee.IsActive,
                     Found: true
                 );
@@ -1231,16 +1267,26 @@ namespace DMS_BAPL_Api.Controllers
 
             if (employee != null)
             {
+                var mappedRoles = (await _employeeService.GetRoleMappings(employee.Id))
+                    .Select(mapping => mapping.RoleName)
+                    .Where(roleName => !string.IsNullOrWhiteSpace(roleName))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
                 return new EmployeeLoginInfo(
                     DealerCode: employee.DealerCode,
                     EmployeeCode: employee.EmployeeCode,
+                    BgEmployeeCode: null,
                     MappedZones: null,
+                    DisplayName: $"{employee.FirstName} {employee.LastName}".Trim(),
+                    Roles: mappedRoles,
+                    Designation: null,
                     IsActive: employee.IsActive,
                     Found: true
                 );
             }
 
-            return new EmployeeLoginInfo(null, null, null, false, Found: false);
+            return new EmployeeLoginInfo(null, null, null, null, null, new List<string>(), null, false, Found: false);
         }
 
         /// <summary>

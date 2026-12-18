@@ -57,6 +57,10 @@ public class BAPLdbIdentityContext : IdentityDbContext<ApplicationUser>
             entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
             entity.Property(x => x.CreatedByUserId).HasMaxLength(450).IsRequired();
             entity.Property(x => x.AssignedSuperAdminUserId).HasMaxLength(450);
+            entity.Property(x => x.EmailThreadProvider).HasMaxLength(20);
+            entity.Property(x => x.EmailThreadRootId).HasMaxLength(1000);
+            entity.Property(x => x.EmailThreadLatestId).HasMaxLength(1000);
+            entity.Property(x => x.EmailThreadConversationId).HasMaxLength(1000);
             entity.Property(x => x.Remarks).HasColumnType("nvarchar(max)").IsRequired();
             entity.Property(x => x.CreatedAt).HasColumnType("datetimeoffset(7)");
             entity.Property(x => x.UpdatedAt).HasColumnType("datetimeoffset(7)");

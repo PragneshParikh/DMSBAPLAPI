@@ -23,7 +23,7 @@ public sealed class SupportTicketsController(
         try
         {
             return Ok(await supportTicketService.GetLookupsAsync(
-                caller.UserId, caller.IsAdmin, caller.DealerCode, cancellationToken));
+                caller.UserId, caller.IsAdmin, caller.IsEmployee, caller.TicketDealerCode, cancellationToken));
         }
         catch (SupportTicketValidationException exception)
         {
@@ -33,6 +33,21 @@ public sealed class SupportTicketsController(
         {
             return NotFound(new ProblemDetails { Title = "Dealer not found", Detail = exception.Message });
         }
+    }
+
+    [HttpGet("dealer-options")]
+    [ProducesResponseType(typeof(IReadOnlyList<SupportTicketDealerOptionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<IReadOnlyList<SupportTicketDealerOptionDto>>> GetDealerOptions(
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        if (!caller.IsAdmin && !caller.IsEmployee)
+            return Forbid();
+
+        return Ok(await supportTicketService.GetDealerOptionsAsync(
+            caller.UserId, caller.IsAdmin, cancellationToken));
     }
 
     [HttpGet("categories")]
@@ -184,7 +199,7 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (caller.IsAdmin)
+        if (caller.IsAdmin || caller.IsEmployee)
             return BadRequest(new ProblemDetails
             {
                 Title = "Dealer ticket creation required",
@@ -253,6 +268,9 @@ public sealed class SupportTicketsController(
     public async Task<ActionResult<SupportTicketPageDto>> GetPage(
         [FromQuery] string? dealerCode,
         [FromQuery] string? status,
+        [FromQuery] DateOnly? fromDate,
+        [FromQuery] DateOnly? toDate,
+        [FromQuery] string? search,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
         CancellationToken cancellationToken = default)
@@ -264,9 +282,13 @@ public sealed class SupportTicketsController(
             return Ok(await supportTicketService.GetPageAsync(
                 caller.UserId,
                 caller.IsAdmin,
-                caller.DealerCode,
+                caller.IsEmployee,
+                caller.TicketDealerCode,
                 dealerCode,
                 status,
+                fromDate,
+                toDate,
+                search,
                 page,
                 pageSize,
                 cancellationToken));
@@ -286,7 +308,7 @@ public sealed class SupportTicketsController(
         if (!TryGetCaller(out var caller))
             return Unauthorized();
         var ticket = await supportTicketService.GetByIdAsync(
-            id, caller.UserId, caller.IsAdmin, caller.DealerCode, cancellationToken);
+            id, caller.UserId, caller.IsAdmin, caller.TicketDealerCode, cancellationToken);
         return ticket is null ? NotFound() : Ok(ticket);
     }
 
@@ -315,7 +337,7 @@ public sealed class SupportTicketsController(
         return Ok(await supportTicketService.GetNotificationsAsync(
             caller.UserId,
             caller.IsAdmin,
-            caller.DealerCode,
+            caller.TicketDealerCode,
             cancellationToken));
     }
 
@@ -333,8 +355,70 @@ public sealed class SupportTicketsController(
             return Forbid();
 
         var options = await supportTicketService.GetAssignmentOptionsAsync(
-            id, caller.UserId, caller.IsAdmin, caller.DealerCode, cancellationToken);
+            id, caller.UserId, caller.IsAdmin, caller.TicketDealerCode, cancellationToken);
         return options is null ? NotFound() : Ok(options);
+    }
+
+    [HttpGet("{id:guid}/activity-recipients")]
+    [ProducesResponseType(typeof(IReadOnlyList<SupportTicketAssigneeDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<SupportTicketAssigneeDto>>> GetActivityRecipients(
+        Guid id,
+        [FromQuery] bool supportQuestion = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            var recipients = await supportTicketService.GetActivityRecipientsAsync(
+                id,
+                caller.UserId,
+                caller.IsAdmin,
+                caller.IsEmployee,
+                supportQuestion,
+                caller.TicketDealerCode,
+                cancellationToken);
+            return recipients is null ? NotFound() : Ok(recipients);
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid activity recipients", Detail = exception.Message });
+        }
+    }
+
+    [HttpPost("{id:guid}/activity")]
+    [ProducesResponseType(typeof(UpdateSupportTicketResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<UpdateSupportTicketResponse>> AddActivity(
+        Guid id,
+        [FromBody] CreateSupportTicketActivityRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            var result = await supportTicketService.AddActivityAsync(
+                id,
+                request.ActivityType,
+                request.Message,
+                request.RecipientUserIds,
+                caller.UserId,
+                caller.DisplayName,
+                caller.IsAdmin,
+                caller.IsEmployee,
+                caller.TicketDealerCode,
+                cancellationToken);
+            return result is null ? NotFound() : Ok(result);
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid ticket update", Detail = exception.Message });
+        }
     }
 
     [HttpGet("{id:guid}/attachments/{attachmentId:guid}")]
@@ -349,7 +433,7 @@ public sealed class SupportTicketsController(
         if (!TryGetCaller(out var caller))
             return Unauthorized();
         var download = await supportTicketService.GetAttachmentAsync(
-            id, attachmentId, caller.UserId, caller.IsAdmin, caller.DealerCode, cancellationToken);
+            id, attachmentId, caller.UserId, caller.IsAdmin, caller.TicketDealerCode, cancellationToken);
         if (download is null)
             return NotFound();
         return File(download.Content, download.ContentType, download.FileName, enableRangeProcessing: true);
@@ -377,7 +461,7 @@ public sealed class SupportTicketsController(
                 caller.UserId,
                 caller.DisplayName,
                 caller.IsAdmin,
-                caller.DealerCode,
+                caller.TicketDealerCode,
                 cancellationToken);
             return result is null ? NotFound() : Ok(result);
         }
@@ -406,7 +490,7 @@ public sealed class SupportTicketsController(
                 caller.UserId,
                 caller.DisplayName,
                 caller.IsAdmin,
-                caller.DealerCode,
+                caller.TicketDealerCode,
                 cancellationToken);
             return result is null ? NotFound() : Ok(result);
         }
@@ -436,7 +520,7 @@ public sealed class SupportTicketsController(
                 caller.UserId,
                 caller.DisplayName,
                 caller.IsAdmin,
-                caller.DealerCode,
+                caller.TicketDealerCode,
                 cancellationToken);
             return result is null ? NotFound() : Ok(result);
         }
@@ -489,7 +573,7 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (caller.IsAdmin || string.IsNullOrWhiteSpace(caller.DealerCode))
+        if (caller.IsAdmin || caller.IsEmployee || string.IsNullOrWhiteSpace(caller.DealerCode))
             return Forbid();
         try
         {
@@ -520,7 +604,7 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (caller.IsAdmin || string.IsNullOrWhiteSpace(caller.DealerCode))
+        if (caller.IsAdmin || caller.IsEmployee || string.IsNullOrWhiteSpace(caller.DealerCode))
             return Forbid();
         try
         {
@@ -548,7 +632,7 @@ public sealed class SupportTicketsController(
         if (!TryGetCaller(out var caller))
             return Unauthorized();
         var marked = await supportTicketService.MarkReadAsync(
-            id, caller.UserId, caller.IsAdmin, caller.DealerCode, cancellationToken);
+            id, caller.UserId, caller.IsAdmin, caller.TicketDealerCode, cancellationToken);
         return marked ? NoContent() : NotFound();
     }
 
@@ -605,13 +689,22 @@ public sealed class SupportTicketsController(
             userId,
             User.FindFirstValue("DealerCode")?.Trim(),
             isAdmin,
+            User.IsInRole("Employee"),
             User.FindFirstValue(ClaimTypes.Email) ??
                 User.FindFirstValue(ClaimTypes.Name) ??
                 userId);
         return true;
     }
 
-    private readonly record struct Caller(string UserId, string? DealerCode, bool IsAdmin, string DisplayName);
+    private readonly record struct Caller(
+        string UserId,
+        string? DealerCode,
+        bool IsAdmin,
+        bool IsEmployee,
+        string DisplayName)
+    {
+        public string? TicketDealerCode => IsEmployee ? null : DealerCode;
+    }
 }
 
 public sealed class CreateSupportTicketForm

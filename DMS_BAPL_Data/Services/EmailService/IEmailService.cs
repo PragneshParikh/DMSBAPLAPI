@@ -10,6 +10,13 @@ namespace DMS_BAPL_Data.Services.EmailService
     public interface IEmailService
     {
         Task SendEmailAsync(string toEmail, string subject, string htmlMessage);
+        Task<EmailThreadReference> SendThreadedEmailAsync(
+            IReadOnlyCollection<string> toEmails,
+            IReadOnlyCollection<string> ccEmails,
+            string subject,
+            string htmlMessage,
+            EmailThreadReference? thread,
+            CancellationToken cancellationToken);
         Task SendEmailAsync(
             IReadOnlyCollection<string> toEmails,
             IReadOnlyCollection<string> ccEmails,
@@ -24,4 +31,10 @@ namespace DMS_BAPL_Data.Services.EmailService
             string attachmentName,
             CancellationToken cancellationToken);
     }
+
+    public sealed record EmailThreadReference(
+        string Provider,
+        string? RootId,
+        string? LatestId,
+        string? ConversationId);
 }

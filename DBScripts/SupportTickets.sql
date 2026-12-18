@@ -84,6 +84,22 @@ IF COL_LENGTH(N'dbo.SupportTickets', N'ContactPersonMobile') IS NULL
             CONSTRAINT DF_SupportTickets_ContactPersonMobile DEFAULT (N'') WITH VALUES;
 GO
 
+IF COL_LENGTH(N'dbo.SupportTickets', N'EmailThreadProvider') IS NULL
+    ALTER TABLE dbo.SupportTickets ADD EmailThreadProvider nvarchar(20) NULL;
+GO
+
+IF COL_LENGTH(N'dbo.SupportTickets', N'EmailThreadRootId') IS NULL
+    ALTER TABLE dbo.SupportTickets ADD EmailThreadRootId nvarchar(1000) NULL;
+GO
+
+IF COL_LENGTH(N'dbo.SupportTickets', N'EmailThreadLatestId') IS NULL
+    ALTER TABLE dbo.SupportTickets ADD EmailThreadLatestId nvarchar(1000) NULL;
+GO
+
+IF COL_LENGTH(N'dbo.SupportTickets', N'EmailThreadConversationId') IS NULL
+    ALTER TABLE dbo.SupportTickets ADD EmailThreadConversationId nvarchar(1000) NULL;
+GO
+
 IF OBJECT_ID(N'dbo.SupportTicketAttachments', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.SupportTicketAttachments

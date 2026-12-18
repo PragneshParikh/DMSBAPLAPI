@@ -21,6 +21,10 @@ public sealed class SupportTicket
     public string Status { get; set; } = "Open";
     public string CreatedByUserId { get; set; } = string.Empty;
     public string? AssignedSuperAdminUserId { get; set; }
+    public string? EmailThreadProvider { get; set; }
+    public string? EmailThreadRootId { get; set; }
+    public string? EmailThreadLatestId { get; set; }
+    public string? EmailThreadConversationId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }
