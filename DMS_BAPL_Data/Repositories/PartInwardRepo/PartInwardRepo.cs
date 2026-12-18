@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
+using DMS_BAPL_Data.Helpers;
 using System.Globalization;
 using System.IO.Hashing;
 using System.Linq;
@@ -21,6 +22,7 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
     {
         private readonly BapldmsvadContext _context;
         private readonly IPartInventoryService _partInventoryService;
+
         public PartInwardRepo(BapldmsvadContext context, IPartInventoryService partInventoryService)
         {
             _context = context;
@@ -32,22 +34,51 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
             return await Task.FromResult(_context.PartsInwards.ToList());
         }
 
+        //async Task<IEnumerable<PartsInward>> IPartInwardRepo.GetPartInwardByDealerAsync(string dealerCode)
+        //{
+        //    return await Task.FromResult(
+        //        _context.PartsInwards
+        //            .Where(p => p.DealerCode == dealerCode
+        //                     && p.IsAccepted == false
+        //                     && (p.PartNo == null || !p.PartNo.Contains("EW")))
+        //            .ToList());
+        //}
+
+        //async Task<IEnumerable<PartsInward>> IPartInwardRepo.GetEbwPartInwardByDealerAsync(string dealerCode)
+        //{
+        //    return await Task.FromResult(
+        //        _context.PartsInwards
+        //            .Where(p => p.DealerCode == dealerCode
+        //                     && p.IsAccepted == false
+        //                     && p.PartNo != null
+        //                     && p.PartNo.Contains("EW"))
+        //            .ToList());
+        //}
+
         async Task<IEnumerable<PartsInward>> IPartInwardRepo.GetPartInwardByDealerAsync(string dealerCode)
         {
+            var isAdminOrAll = string.IsNullOrWhiteSpace(dealerCode)
+                || dealerCode.Trim().StartsWith("EMP", StringComparison.OrdinalIgnoreCase);
+
             return await Task.FromResult(
                 _context.PartsInwards
-                    .Where(p => p.DealerCode == dealerCode
+                    .Where(p => (isAdminOrAll || p.DealerCode == dealerCode)
                              && p.IsAccepted == false
+                             && p.IsDeleted != true
                              && (p.PartNo == null || !p.PartNo.Contains("EW")))
                     .ToList());
         }
 
         async Task<IEnumerable<PartsInward>> IPartInwardRepo.GetEbwPartInwardByDealerAsync(string dealerCode)
         {
+            var isAdminOrAll = string.IsNullOrWhiteSpace(dealerCode)
+                || dealerCode.Trim().StartsWith("EMP", StringComparison.OrdinalIgnoreCase);
+
             return await Task.FromResult(
                 _context.PartsInwards
-                    .Where(p => p.DealerCode == dealerCode
+                    .Where(p => (isAdminOrAll || p.DealerCode == dealerCode)
                              && p.IsAccepted == false
+                             && p.IsDeleted != true
                              && p.PartNo != null
                              && p.PartNo.Contains("EW"))
                     .ToList());
@@ -428,26 +459,86 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
                 .Take(pageSize)
                 .ToListAsync();
 
-            var data = result.Select((x, index) => new
+            var invoiceNos = result
+                .Select(x => x.InvoiceNo)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct()
+                .ToList();
+
+            var invoiceParts = invoiceNos.Any()
+                ? await _context.PartsInwards
+                    .Where(p => invoiceNos.Contains(p.InvoiceNo!) && p.PartNo != null)
+                    .Select(p => new { p.InvoiceNo, p.PartNo, p.InvoiceDate })
+                    .ToListAsync()
+                : new[] { new { InvoiceNo = (string?)null, PartNo = (string?)null, InvoiceDate = DateTime.MinValue } }.Take(0).ToList();
+
+            var allPartNos = invoiceParts
+                .Where(x => !string.IsNullOrWhiteSpace(x.PartNo))
+                .Select(x => x.PartNo!.Trim())
+                .Distinct()
+                .ToList();
+
+            var soldCounterParts = allPartNos.Any()
+                ? await _context.CounterBillDetails
+                    .Where(cb => cb.PartCode != null && allPartNos.Contains(cb.PartCode))
+                    .Select(cb => new { cb.PartCode, CreatedDate = (DateTime?)cb.CreatedDate })
+                    .ToListAsync()
+                : new[] { new { PartCode = (string?)null, CreatedDate = (DateTime?)null } }.Take(0).ToList();
+
+            var matchedItemIds = allPartNos.Any()
+                ? await _context.ItemMasters
+                    .Where(im => im.Itemcode != null && allPartNos.Contains(im.Itemcode) && im.Rrgitemidno > 0)
+                    .Select(im => new { im.Itemcode, ItemId = im.Rrgitemidno })
+                    .ToListAsync()
+                : new[] { new { Itemcode = (string?)null, ItemId = 0 } }.Take(0).ToList();
+
+            var allItemIds = matchedItemIds.Select(x => x.ItemId).Distinct().ToList();
+
+            var usedRepairItemIds = allItemIds.Any()
+                ? await _context.RepairBillDetails
+                    .Where(rb => rb.PartItemId != null && allItemIds.Contains(rb.PartItemId.Value))
+                    .Select(rb => rb.PartItemId!.Value)
+                    .Distinct()
+                    .ToListAsync()
+                : new List<int>();
+
+            var usedRepairPartCodes = matchedItemIds
+                .Where(m => usedRepairItemIds.Contains(m.ItemId))
+                .Select(m => m.Itemcode!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var data = result.Select((x, index) =>
             {
-                SrNo = ((pageIndex - 1) * pageSize) + index + 1,
+                var partsForInvoice = invoiceParts.Where(p => p.InvoiceNo == x.InvoiceNo).ToList();
+                var isSold = partsForInvoice.Any(p =>
+                    soldCounterParts.Any(cb =>
+                        string.Equals(cb.PartCode, p.PartNo, StringComparison.OrdinalIgnoreCase) &&
+                        (cb.CreatedDate == null || cb.CreatedDate >= p.InvoiceDate))
+                    || (!string.IsNullOrWhiteSpace(p.PartNo) && usedRepairPartCodes.Contains(p.PartNo!)));
 
-                x.InvoiceNo,
-                x.InvoiceDate,
-                x.DealerCode,
-                x.PartyName,
-                x.LocationCode,
-                x.LocationName,
+                return new
+                {
+                    SrNo = ((pageIndex - 1) * pageSize) + index + 1,
 
-                x.TotalItems,
-                x.TotalQty,
-                x.TotalAmount,
+                    x.InvoiceNo,
+                    x.InvoiceDate,
+                    x.DealerCode,
+                    x.PartyName,
+                    x.LocationCode,
+                    x.LocationName,
 
-                x.IsAccepted,
-                x.CreatedDate,
-                x.CreatedBy,
+                    x.TotalItems,
+                    x.TotalQty,
+                    x.TotalAmount,
 
-                x.GST
+                    x.IsAccepted,
+                    x.CreatedDate,
+                    x.CreatedBy,
+
+                    x.GST,
+
+                    IsSold = isSold
+                };
             });
 
             return data;
@@ -456,6 +547,7 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
         async Task<IEnumerable<object>> IPartInwardRepo.GetPartInwardExcelByDealer(DateTime fromDate, DateTime toDate, string? dealerCode)
         {
             var query = from p in _context.PartsInwards
+
                         join l in _context.LedgerMasters
                             on p.PartyName equals l.LedgerCode into ledgerGroup
                         from l in ledgerGroup.DefaultIfEmpty()
@@ -533,6 +625,335 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
             });
 
             return data;
+        }
+
+
+        //public async Task<object> DeleteInvoiceAsync(string invoiceNo, string userId)
+        //{
+        //    invoiceNo = invoiceNo.Trim();
+
+        //    var invoiceRows = await _context.PartsInwards
+        //        .Where(x => x.InvoiceNo == invoiceNo)
+        //        .ToListAsync();
+
+        //    if (!invoiceRows.Any())
+        //    {
+        //        return new
+        //        {
+        //            valid = false,
+        //            description = $"Invoice '{invoiceNo}' not found in Parts Inward."
+        //        };
+        //    }
+
+        //    var partNos = invoiceRows
+        //        .Where(x => !string.IsNullOrWhiteSpace(x.PartNo))
+        //        .Select(x => x.PartNo!.Trim())
+        //        .Distinct()
+        //        .ToList();
+
+        //    var minInvoiceDate = invoiceRows.Min(x => x.InvoiceDate);
+
+        //    bool soldInCounterBill = partNos.Any() && await _context.CounterBillDetails
+        //        .AnyAsync(cb => cb.PartCode != null
+        //                     && partNos.Contains(cb.PartCode)
+        //                     && (cb.CreatedDate == null || cb.CreatedDate >= minInvoiceDate));
+
+        //    var matchedItemIds = await _context.ItemMasters
+        //        .Where(im => im.Itemcode != null && partNos.Contains(im.Itemcode))
+        //        .Select(im => im.Rrgitemidno)
+        //        .Where(id => id != null && id > 0)
+        //        .Distinct()
+        //        .ToListAsync();
+
+        //    bool usedInRepairBill = matchedItemIds.Any() && await _context.RepairBillDetails
+        //        .AnyAsync(rb => rb.PartItemId != null && matchedItemIds.Contains(rb.PartItemId.Value));
+
+        //    if (soldInCounterBill || usedInRepairBill)
+        //    {
+        //        return new
+        //        {
+        //            valid = false,
+        //            description = "Part already sold for this invoice. Cannot delete."
+        //        };
+        //    }
+
+        //    await _context.PartsInwards
+        //        .Where(x => x.InvoiceNo == invoiceNo)
+        //        .ExecuteUpdateAsync(setters => setters
+        //            .SetProperty(x => x.IsAccepted, false)
+        //            .SetProperty(x => x.ReceiptDate, (DateTime?)null)
+        //            .SetProperty(x => x.PrefixNo, (string?)null)
+        //            .SetProperty(x => x.DocumentNo, (string?)null)
+        //            .SetProperty(x => x.UpdatedBy, userId)
+        //            .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+        //        );
+
+        //    return new
+        //    {
+        //        valid = true,
+        //        description = $"Invoice '{invoiceNo}' reverted successfully and moved back to Part Invoice notifications."
+        //    };
+        //}
+
+        //public async Task<object> DeleteSelectedInvoicesAsync(List<string> invoiceNos, string userId, bool fromNotification = false)
+        //{
+        //    var selectedInvoices = (invoiceNos ?? new List<string>())
+        //        .Where(x => !string.IsNullOrWhiteSpace(x))
+        //        .Select(x => x.Trim())
+        //        .Distinct(StringComparer.OrdinalIgnoreCase)
+        //        .ToList();
+
+        //    if (!selectedInvoices.Any())
+        //    {
+        //        return new { valid = false, description = "Please select at least one invoice to delete." };
+        //    }
+
+        //    var invoiceRows = await _context.PartsInwards
+        //        .Where(x => selectedInvoices.Contains(x.InvoiceNo!))
+        //        .ToListAsync();
+
+        //    if (!invoiceRows.Any())
+        //    {
+        //        return new { valid = false, description = "Selected invoice(s) not found in Parts Inward." };
+        //    }
+
+        //    var partNos = invoiceRows
+        //        .Where(x => !string.IsNullOrWhiteSpace(x.PartNo))
+        //        .Select(x => x.PartNo!.Trim())
+        //        .Distinct()
+        //        .ToList();
+
+        //    var minInvoiceDate = invoiceRows.Min(x => x.InvoiceDate);
+
+        //    bool soldInCounterBill = partNos.Any() && await _context.CounterBillDetails
+        //        .AnyAsync(cb => cb.PartCode != null
+        //                     && partNos.Contains(cb.PartCode)
+        //                     && (cb.CreatedDate == null || cb.CreatedDate >= minInvoiceDate));
+
+        //    var matchedItemIds = await _context.ItemMasters
+        //        .Where(im => im.Itemcode != null && partNos.Contains(im.Itemcode) && im.Rrgitemidno > 0)
+        //        .Select(im => im.Rrgitemidno)
+        //        .Distinct()
+        //        .ToListAsync();
+
+        //    bool usedInRepairBill = matchedItemIds.Any() && await _context.RepairBillDetails
+        //        .AnyAsync(rb => rb.PartItemId != null && matchedItemIds.Contains(rb.PartItemId.Value));
+
+        //    if (soldInCounterBill || usedInRepairBill)
+        //    {
+        //        return new
+        //        {
+        //            valid = false,
+        //            description = "Part already sold for this invoice. Cannot delete."
+        //        };
+        //    }
+
+        //    //if (fromNotification)
+        //    //{
+        //    //    var deletedCount = await _context.PartsInwards
+        //    //        .Where(x => selectedInvoices.Contains(x.InvoiceNo!))
+        //    //        .ExecuteDeleteAsync();
+
+        //    //    return new
+        //    //    {
+        //    //        valid = true,
+        //    //        description = $"{selectedInvoices.Count} invoice(s) deleted permanently from DB ({deletedCount} record(s) removed)."
+        //    //    };
+        //    //}
+
+        //    //await _context.PartsInwards
+        //    //    .Where(x => selectedInvoices.Contains(x.InvoiceNo!))
+        //    //    .ExecuteUpdateAsync(setters => setters
+        //    //        .SetProperty(x => x.IsAccepted, false)
+        //    //        .SetProperty(x => x.ReceiptDate, (DateTime?)null)
+        //    //        .SetProperty(x => x.PrefixNo, (string?)null)
+        //    //        .SetProperty(x => x.DocumentNo, (string?)null)
+        //    //        .SetProperty(x => x.UpdatedBy, userId)
+        //    //        .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+        //    //    );
+
+        //    //return new
+        //    //{
+        //    //    valid = true,
+        //    //    description = $"{selectedInvoices.Count} invoice(s) moved to Part Invoice notification for final delete."
+        //    //};
+
+        //    if (fromNotification)
+        //    {
+        //        var rowsToDelete = await _context.PartsInwards
+        //            .Where(x => selectedInvoices.Contains(x.InvoiceNo!) && x.IsDeleted != true)
+        //            .AsNoTracking()
+        //            .ToListAsync();
+
+        //        if (!rowsToDelete.Any())
+        //        {
+        //            return new
+        //            {
+        //                valid = false,
+        //                description = "Selected invoice(s) already deleted or not found."
+        //            };
+        //        }
+
+        //        var moduleType = rowsToDelete.Any(r =>
+        //                !string.IsNullOrWhiteSpace(r.PartNo) &&
+        //                r.PartNo.Contains("EW", StringComparison.OrdinalIgnoreCase))
+        //            ? "Part EBW"
+        //            : "Part Invoice";
+
+        //        await DeletedInvoiceAuditHelper.LogDeletedAsync(
+        //            _context,
+        //            moduleType: moduleType,
+        //            rows: rowsToDelete,
+        //            deletedBy: userId,
+        //            deletedFrom: "Notification"
+        //        );
+
+        //        var updatedCount = await _context.PartsInwards
+        //            .Where(x => selectedInvoices.Contains(x.InvoiceNo!) && x.IsDeleted != true)
+        //            .ExecuteUpdateAsync(setters => setters
+        //                .SetProperty(x => x.IsDeleted, true)
+        //                .SetProperty(x => x.UpdatedBy, userId)
+        //                .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+        //            );
+
+        //        return new
+        //        {
+        //            valid = true,
+        //            description = $"{selectedInvoices.Count} invoice(s) marked deleted ({updatedCount} record(s) hidden)."
+        //        };
+        //    }
+
+        //    await DeletedInvoiceAuditHelper.LogDeletedAsync(
+        //        _context,
+        //        moduleType: "Part Invoice",
+        //        rows: invoiceRows,
+        //        deletedBy: userId,
+        //        deletedFrom: "Inward Grid"
+        //    );
+
+        //    await _context.PartsInwards
+        //        .Where(x => selectedInvoices.Contains(x.InvoiceNo!))
+        //        .ExecuteUpdateAsync(setters => setters
+        //            .SetProperty(x => x.IsAccepted, false)
+        //            .SetProperty(x => x.ReceiptDate, (DateTime?)null)
+        //            .SetProperty(x => x.PrefixNo, (string?)null)
+        //            .SetProperty(x => x.DocumentNo, (string?)null)
+        //            .SetProperty(x => x.UpdatedBy, userId)
+        //            .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+        //        );
+
+        //    return new
+        //    {
+        //        valid = true,
+        //        description = $"{selectedInvoices.Count} invoice(s) moved to Part Invoice notification for final delete."
+        //    };
+        //}
+
+
+        public async Task<object> DeleteSelectedInvoicesAsync(List<string> invoiceNos, string userId, bool fromNotification = false)
+        {
+            var selectedInvoices = (invoiceNos ?? new List<string>())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (!selectedInvoices.Any())
+            {
+                return new { valid = false, description = "Please select at least one invoice to delete." };
+            }
+
+            var invoiceRows = await _context.PartsInwards
+                .Where(x => x.InvoiceNo != null && selectedInvoices.Contains(x.InvoiceNo) && x.IsDeleted != true)
+                .ToListAsync();
+
+            if (!invoiceRows.Any())
+            {
+                return new { valid = false, description = "Selected invoice(s) not found or already deleted in Parts Inward." };
+            }
+
+            var partNos = invoiceRows
+                .Where(x => !string.IsNullOrWhiteSpace(x.PartNo))
+                .Select(x => x.PartNo!.Trim())
+                .Distinct()
+                .ToList();
+
+            var minInvoiceDate = invoiceRows.Min(x => x.InvoiceDate);
+
+            bool soldInCounterBill = partNos.Any() && await _context.CounterBillDetails
+                .AnyAsync(cb => cb.PartCode != null
+                             && partNos.Contains(cb.PartCode)
+                             && (cb.CreatedDate == null || cb.CreatedDate >= minInvoiceDate));
+
+            var matchedItemIds = await _context.ItemMasters
+                .Where(im => im.Itemcode != null && partNos.Contains(im.Itemcode) && im.Rrgitemidno > 0)
+                .Select(im => im.Rrgitemidno)
+                .Distinct()
+                .ToListAsync();
+
+            bool usedInRepairBill = matchedItemIds.Any() && await _context.RepairBillDetails
+                .AnyAsync(rb => rb.PartItemId != null && matchedItemIds.Contains(rb.PartItemId.Value));
+
+            if (soldInCounterBill || usedInRepairBill)
+            {
+                return new
+                {
+                    valid = false,
+                    description = "Part already sold for this invoice. Cannot delete."
+                };
+            }
+
+            if (fromNotification)
+            {
+                var rowsToDelete = invoiceRows
+                    .AsQueryable()
+                    .ToList();
+
+                var moduleType = rowsToDelete.Any(r =>
+                        !string.IsNullOrWhiteSpace(r.PartNo) &&
+                        r.PartNo.Contains("EW", StringComparison.OrdinalIgnoreCase))
+                    ? "Part EBW"
+                    : "Part Invoice";
+
+                await DeletedInvoiceAuditHelper.LogDeletedAsync(
+                    _context,
+                    moduleType: moduleType,
+                    rows: rowsToDelete,
+                    deletedBy: userId,
+                    deletedFrom: "Notification"
+                );
+
+                var updatedCount = await _context.PartsInwards
+                    .Where(x => x.InvoiceNo != null && selectedInvoices.Contains(x.InvoiceNo) && x.IsDeleted != true)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(x => x.IsDeleted, true)
+                        .SetProperty(x => x.UpdatedBy, userId)
+                        .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+                    );
+
+                return new
+                {
+                    valid = true,
+                    description = $"{selectedInvoices.Count} invoice(s) marked deleted ({updatedCount} record(s) hidden)."
+                };
+            }
+
+            await _context.PartsInwards
+                .Where(x => x.InvoiceNo != null && selectedInvoices.Contains(x.InvoiceNo) && x.IsDeleted != true)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.IsAccepted, false)
+                    .SetProperty(x => x.ReceiptDate, (DateTime?)null)
+                    .SetProperty(x => x.PrefixNo, (string?)null)
+                    .SetProperty(x => x.DocumentNo, (string?)null)
+                    .SetProperty(x => x.UpdatedBy, userId)
+                    .SetProperty(x => x.UpdatedDate, DateTime.UtcNow)
+                );
+
+            return new
+            {
+                valid = true,
+                description = $"{selectedInvoices.Count} invoice(s) moved to Part Invoice notification for final delete."
+            };
         }
     }
 

@@ -5179,6 +5179,7 @@ public partial class BapldmsvadContext : DbContext
     public virtual DbSet<ZDmsPartDispWarranty> ZDmsPartDispWarranties { get; set; }
     public virtual DbSet<DmsPartDispatch> DmsPartDispatches { get; set; }
     public virtual DbSet<DmsLineOrderReport> DmsLineOrderReports { get; set; }
+    public virtual DbSet<DeletedInvoicesLog> DeletedInvoicesLog { get; set; }
     public virtual DbSet<DmsJobReport> DmsJobReports { get; set; }
     public virtual DbSet<EbwInvoiceHeader> EbwInvoiceHeaders { get; set; }
     public virtual DbSet<EbwInvoiceDetail> EbwInvoiceDetails { get; set; }
@@ -8295,6 +8296,7 @@ public partial class BapldmsvadContext : DbContext
                 .HasMaxLength(50)
                 .IsUnicode(false);
             entity.Property(e => e.UpdatedDate).HasColumnType("datetime");
+            entity.Property(e => e.IsDeleted);
         });
 
         modelBuilder.Entity<PartStockAdjustment>(entity =>
@@ -10327,6 +10329,24 @@ public partial class BapldmsvadContext : DbContext
             entity.Property(e => e.NetAmount).HasColumnType("decimal(18, 2)");
         });
 
+        modelBuilder.Entity<DeletedInvoicesLog>(entity =>
+        {
+            entity.ToTable("DeletedInvoicesLog", "dbo");
+
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.ModuleType).HasMaxLength(100);
+            entity.Property(e => e.DeletedFrom).HasMaxLength(100);
+            entity.Property(e => e.InvoiceNo).HasMaxLength(100);
+            entity.Property(e => e.InvoiceDate).HasColumnType("datetime");
+            entity.Property(e => e.DealerCode).HasMaxLength(50);
+            entity.Property(e => e.LocCode).HasMaxLength(50);
+            entity.Property(e => e.TotalAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.RawDetailsJson).HasColumnType("nvarchar(max)");
+            entity.Property(e => e.DeletedBy).HasMaxLength(100);
+            entity.Property(e => e.DeletedDate).HasColumnType("datetime");
+        });
+
         modelBuilder.Entity<WarrantyDispatchHeader>(entity =>
         {
             entity.ToTable("WarrantyDispatchHeader");
@@ -10422,6 +10442,8 @@ public partial class BapldmsvadContext : DbContext
             entity.HasKey(e => e.Id);
           
         });
+
+
 
 
         OnModelCreatingPartial(modelBuilder);

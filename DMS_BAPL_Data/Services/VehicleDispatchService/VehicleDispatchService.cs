@@ -422,6 +422,15 @@ namespace DMS_BAPL_Data.Services.VehicleDispatchService
 
             var q = _context.VehicleInwards.AsNoTracking().AsQueryable();
 
+            var deletedVehicleInvoices = _context.DeletedInvoicesLog
+                .AsNoTracking()
+                .Where(d => d.DeletedFrom == "Notification"
+                         && (d.ModuleType == "Sell Invoice" || d.ModuleType == "D2D")
+                         && d.InvoiceNo != null)
+                .Select(d => d.InvoiceNo.Trim());
+
+            q = q.Where(v => v.InvoiceNo == null || !deletedVehicleInvoices.Contains(v.InvoiceNo.Trim()));
+
             if (filter.FromDate.HasValue)
             {
                 var f = DateOnly.FromDateTime(filter.FromDate.Value.Date);

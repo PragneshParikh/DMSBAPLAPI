@@ -60,4 +60,6 @@ public partial class PartsInward
     public string? SourceType { get; set; }
 
     public string? PoType { get; set; }
+
+    public bool IsDeleted { get; set; }
 }

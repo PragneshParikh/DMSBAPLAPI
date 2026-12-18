@@ -22,5 +22,7 @@ namespace DMS_BAPL_Data.Services.PartsInwardService
         Task<PartsInward> CreateFromDispatchAsync(DmsPartDispatch dispatch, string userId, bool isAccepted);
         Task<Object> GetPartsInwardDetailsByDealer(int pageIndex, int pageSize, DateTime fromDate, DateTime toDate, string? dealerCode);
         Task<byte[]> DownloadPartsInwardExcel(DateTime fromDate, DateTime toDate, string? dealerCode);
+        //Task<object> DeleteInvoiceAsync(string invoiceNo, string userId);
+        Task<object> DeleteSelectedInvoicesAsync(List<string> invoiceNos, string userId, bool fromNotification = false);
     }
 }
