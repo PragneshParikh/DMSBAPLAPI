@@ -80,5 +80,9 @@ namespace DMS_BAPL_Data.Services.PartsInwardService
             }
         }
 
+
+        //public Task<object> DeleteInvoiceAsync(string invoiceNo, string userId) => _partInwardRepo.DeleteInvoiceAsync(invoiceNo, userId);
+        public Task<object> DeleteSelectedInvoicesAsync(List<string> invoiceNos, string userId, bool fromNotification = false)
+            => _partInwardRepo.DeleteSelectedInvoicesAsync(invoiceNos, userId, fromNotification);
     }
 }

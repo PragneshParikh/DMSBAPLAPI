@@ -126,4 +126,6 @@ public partial class VehicleInward
     public string? TruckNo { get; set; }
 
     public string? TransporterName { get; set; }
+
+    public bool IsDeleted { get; set; }
 }

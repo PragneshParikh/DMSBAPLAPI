@@ -67,6 +67,28 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
 
+        //[HttpGet("NotificationsByDealer/{dealerCode}")]
+        //[ProducesResponseType(typeof(IEnumerable<PartsInward>), StatusCodes.Status200OK)]
+        //[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        //[ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        //public async Task<IActionResult> GetByDealer(string dealerCode)
+        //{
+        //    try
+        //    {
+        //        if (string.IsNullOrWhiteSpace(dealerCode) || dealerCode.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        //            dealerCode = "";
+
+        //        var partInwards = await _partInwardService.GetPartInwardByDealerAsync(dealerCode);
+
+        //        return Ok(partInwards);
+        //    }
+        //    catch (Exception ex)
+        //    {
+        //        _logger.LogError(ex, "An error occurred while fetching part inward records for dealer {DealerCode}.", dealerCode);
+        //        throw;
+        //    }
+        //}
+
         [HttpGet("NotificationsByDealer/{dealerCode}")]
         [ProducesResponseType(typeof(IEnumerable<PartsInward>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -75,8 +97,8 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                if (string.IsNullOrEmpty(dealerCode))
-                    return BadRequest("Dealer Code is missing or invalid.");
+                if (IsAdminOrSuperAdmin() || string.IsNullOrWhiteSpace(dealerCode) || dealerCode.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+                    dealerCode = "";
 
                 var partInwards = await _partInwardService.GetPartInwardByDealerAsync(dealerCode);
 
@@ -261,6 +283,110 @@ namespace DMS_BAPL_Api.Controllers
             {
                 return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, message = ex.Message });
             }
+        }
+
+
+        //[HttpPost("DeleteInvoice")]
+        //[ProducesResponseType(StatusCodes.Status200OK)]
+        //[ProducesResponseType(StatusCodes.Status400BadRequest)]
+        //[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        //[ProducesResponseType(StatusCodes.Status403Forbidden)]
+        //public async Task<IActionResult> DeleteInvoice([FromQuery] string invoiceNo)
+        //{
+        //    try
+        //    {
+        //        string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+        //        if (string.IsNullOrEmpty(userId))
+        //            return Unauthorized("User not authorized");
+
+        //        if (!IsAdminOrSuperAdmin())
+        //            return StatusCode(StatusCodes.Status403Forbidden, new
+        //            {
+        //                valid = false,
+        //                description = "Only Admin or Super Admin can delete/revert part invoice."
+        //            });
+
+        //        if (string.IsNullOrWhiteSpace(invoiceNo))
+        //            return BadRequest(new
+        //            {
+        //                valid = false,
+        //                description = "Invoice number is required."
+        //            });
+
+        //        var result = await _partInwardService.DeleteInvoiceAsync(invoiceNo.Trim(), userId);
+        //        return Ok(result);
+        //    }
+        //    catch (Exception ex)
+        //    {
+        //        _logger.LogError(ex, "An error occurred while deleting/reverting part invoice {InvoiceNo}.", invoiceNo);
+        //        return StatusCode(StatusCodes.Status500InternalServerError, new
+        //        {
+        //            valid = false,
+        //            description = "An error occurred while processing the request."
+        //        });
+        //    }
+        //}
+
+        //private bool IsAdminOrSuperAdmin()
+        //{
+        //    var roleClaims = User?.Claims
+        //        .Where(c => c.Type.EndsWith("/role", StringComparison.OrdinalIgnoreCase)
+        //                  || c.Type.Equals("role", StringComparison.OrdinalIgnoreCase))
+        //        .Select(c => c.Value?.Trim().ToLowerInvariant())
+        //        .Where(v => !string.IsNullOrEmpty(v))
+        //        .ToList() ?? new List<string>();
+
+        //    string empCode = User?.FindFirst("EmployeeCode")?.Value
+        //                  ?? User?.FindFirst("employeeCode")?.Value
+        //                  ?? string.Empty;
+
+        //    return roleClaims.Any(r => r is "superadmin" or "admin" or "administrator")
+        //           || !string.IsNullOrWhiteSpace(empCode);
+        //}
+
+        [HttpPost("DeleteSelectedInvoices")]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
+        public async Task<IActionResult> DeleteSelectedInvoices([FromBody] List<string> invoiceNos, [FromQuery] bool fromNotification = false)
+        {
+            try
+            {
+                string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+                if (string.IsNullOrEmpty(userId))
+                    return Unauthorized("User not authorized");
+
+                if (!IsAdminOrSuperAdmin())
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        valid = false,
+                        description = "Only Admin or Super Admin can delete part invoices."
+                    });
+
+                var result = await _partInwardService.DeleteSelectedInvoicesAsync(invoiceNos, userId, fromNotification);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while deleting selected part invoices.");
+                throw;
+            }
+        }
+        private bool IsAdminOrSuperAdmin()
+        {
+            var roleClaims = User?.Claims
+                .Where(c => c.Type.EndsWith("/role", StringComparison.OrdinalIgnoreCase)
+                          || c.Type.Equals("role", StringComparison.OrdinalIgnoreCase))
+                .Select(c => c.Value?.Trim().ToLowerInvariant())
+                .Where(v => !string.IsNullOrEmpty(v))
+                .ToList() ?? new List<string>();
+
+            string empCode = User?.FindFirst("EmployeeCode")?.Value
+                          ?? User?.FindFirst("employeeCode")?.Value
+                          ?? string.Empty;
+
+            return roleClaims.Any(r => r is "superadmin" or "admin" or "administrator")
+                   || !string.IsNullOrWhiteSpace(empCode);
         }
 
     }

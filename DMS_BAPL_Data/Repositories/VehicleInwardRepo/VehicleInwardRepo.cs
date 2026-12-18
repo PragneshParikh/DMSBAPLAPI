@@ -2,6 +2,7 @@
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.EntityFrameworkCore;
+using DMS_BAPL_Data.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -167,6 +168,20 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
                 var vehicles = await _context.VehicleInwards
                     .Where(x => x.IsAccepted == status && (isAdminOrAll || x.DealerCode == dealerCode))
                     .ToListAsync();
+
+                var deletedInvoiceNos = await _context.DeletedInvoicesLog
+                    .AsNoTracking()
+                    .Where(d => d.DeletedFrom == "Notification"
+                             && (d.ModuleType == "Sell Invoice" || d.ModuleType == "D2D"))
+                    .Select(d => d.InvoiceNo)
+                    .Distinct()
+                    .ToListAsync();
+
+                    vehicles = vehicles
+                        .Where(v => v.IsDeleted != true
+                                 && (string.IsNullOrWhiteSpace(v.InvoiceNo)
+                                     || !deletedInvoiceNos.Contains(v.InvoiceNo, StringComparer.OrdinalIgnoreCase)))
+                        .ToList();
 
                 var chassisNos = vehicles
                     .Where(x => !string.IsNullOrEmpty(x.ChasisNo))
@@ -527,37 +542,55 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
             await using var tx = await _context.Database.BeginTransactionAsync();
             try
             {
-                var lotHeaderIds = await _context.LotinspectionHeaders
-                    .Where(h => h.InvoiceNo == invoiceNo)
-                    .Select(h => h.Id)
+                var rowsToLog = await _context.VehicleInwards
+                    .AsNoTracking()
+                    .Where(x => x.InvoiceNo == invoiceNo)
                     .ToListAsync();
 
-                await _context.LotinspectionDetails
-                    .Where(d => lotHeaderIds.Contains(d.LotHeaderId))
-                    .ExecuteDeleteAsync();
+                var alreadyLogged = await _context.DeletedInvoicesLog
+                    .AsNoTracking()
+                    .AnyAsync(d => d.InvoiceNo == invoiceNo
+                                && d.DeletedFrom == "Notification"
+                                && (d.ModuleType == "Sell Invoice" || d.ModuleType == "D2D"));
 
-                await _context.LotinspectionHeaders
-                    .Where(h => lotHeaderIds.Contains(h.Id))
-                    .ExecuteDeleteAsync();
+                if (!alreadyLogged && rowsToLog.Count > 0)
+                {
+                    var moduleType = rowsToLog.Any(r => r.IsD2d == true) ? "D2D" : "Sell Invoice";
 
-                await _context.ChassisBatteryDetails
-                    .Where(x => chassisList.Contains(x.ChassisNo))
-                    .ExecuteDeleteAsync();
+                    await DeletedInvoiceAuditHelper.LogVehicleDeletedAsync(
+                        _context,
+                        moduleType: moduleType,
+                        rows: rowsToLog,
+                        deletedBy: userId,
+                        deletedFrom: "Notification"
+                    );
+                }
 
-                await _context.ChassisDetails
-                    .Where(x => chassisList.Contains(x.ChassisNo))
-                    .ExecuteDeleteAsync();
-
-                var removed = await _context.VehicleInwards
+                await _context.VehicleInwards
                     .Where(x => x.InvoiceNo == invoiceNo)
-                    .ExecuteDeleteAsync();
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(x => x.IsDeleted, true)
+                        .SetProperty(x => x.UpdatedBy, userId)
+                        .SetProperty(x => x.UpdatedDate, DateTime.Now)
+                    );
+
+                // var lotHeaderIds = await _context.LotinspectionHeaders
+                //     .Where(h => h.InvoiceNo == invoiceNo)
+                //     .Select(h => h.Id)
+                //     .ToListAsync();
+                //
+                // await _context.LotinspectionDetails.Where(d => lotHeaderIds.Contains(d.LotHeaderId)).ExecuteDeleteAsync();
+                // await _context.LotinspectionHeaders.Where(h => lotHeaderIds.Contains(h.Id)).ExecuteDeleteAsync();
+                // await _context.ChassisBatteryDetails.Where(x => chassisList.Contains(x.ChassisNo)).ExecuteDeleteAsync();
+                // await _context.ChassisDetails.Where(x => chassisList.Contains(x.ChassisNo)).ExecuteDeleteAsync();
+                // await _context.VehicleInwards.Where(x => x.InvoiceNo == invoiceNo).ExecuteDeleteAsync();
 
                 await tx.CommitAsync();
 
                 return new ApiResponse
                 {
                     Valid = true,
-                    Description = $"Invoice {invoiceNo} deleted ({removed} vehicle record(s) removed).",
+                    Description = $"Invoice {invoiceNo} logged in DeletedInvoicesLog and hidden from notifications.",
                     Value = new List<ApiResponseValue>()
                 };
             }
@@ -567,6 +600,230 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
                 throw;
             }
         }
+
+        //public async Task<ApiResponse> DeleteVehiclesAsync(List<string> chassisNos, string userId)
+        //{
+        //    var selected = (chassisNos ?? new List<string>())
+        //        .Where(c => !string.IsNullOrWhiteSpace(c))
+        //        .Select(c => c.Trim())
+        //        .Distinct()
+        //        .ToList();
+
+        //    if (selected.Count == 0)
+        //        return Fail("Select at least one vehicle.");
+
+        //    var inwardRows = await _context.VehicleInwards
+        //        .Where(x => selected.Contains(x.ChasisNo))
+        //        .Select(x => new { x.ChasisNo, x.InvoiceNo })
+        //        .ToListAsync();
+
+        //    if (inwardRows.Count == 0)
+        //        return Fail("Selected vehicle(s) not found in Vehicle Inward.");
+
+        //    var invoiceNos = inwardRows
+        //        .Select(r => r.InvoiceNo)
+        //        .Where(i => i != null)
+        //        .Distinct()
+        //        .ToList();
+
+        //    var invoiceChassis = await _context.VehicleInwards
+        //        .Where(x => invoiceNos.Contains(x.InvoiceNo) && x.ChasisNo != null)
+        //        .Select(x => new { x.ChasisNo, x.InvoiceNo })
+        //        .ToListAsync();
+
+        //    var allChassis = invoiceChassis.Select(x => x.ChasisNo).Distinct().ToList();
+
+        //    var soldByChassis = await _context.ChassisDetails
+        //        .Where(c => allChassis.Contains(c.ChassisNo) && c.SaleDate != null)
+        //        .Select(c => c.ChassisNo)
+        //        .ToListAsync();
+
+        //    var bills = await (
+        //        from d in _context.VehicleSaleBillDetails
+        //        join h in _context.VehicleSaleBillHeaders on d.VehicleSaleBillId equals h.Id
+        //        where allChassis.Contains(d.ChassisNo)
+        //              && !h.IsDeleted
+        //              && h.Status != "Deleted"
+        //        select new { d.ChassisNo, h.Status }
+        //    ).ToListAsync();
+
+        //    var soldByBill = bills
+        //        .Where(b => b.Status == "Invoiced")
+        //        .Select(b => b.ChassisNo)
+        //        .Distinct()
+        //        .ToList();
+
+        //    var sold = soldByChassis.Union(soldByBill).ToList();
+        //    if (sold.Count > 0)
+        //    {
+        //        var soldInvoices = invoiceChassis
+        //            .Where(x => sold.Contains(x.ChasisNo))
+        //            .Select(x => x.InvoiceNo)
+        //            .Distinct();
+        //        return Fail($"Vehicle already sold in invoice {string.Join(", ", soldInvoices)} ({sold.Count} vehicle(s)). Cannot delete.");
+        //    }
+
+        //    var proformaOnly = bills
+        //        .Where(b => selected.Contains(b.ChassisNo) && b.Status != "Invoiced")
+        //        .Select(b => b.ChassisNo)
+        //        .Distinct()
+        //        .ToList();
+        //    if (proformaOnly.Count > 0)
+        //        return Fail($"Proforma bill exists for {proformaOnly.Count} selected vehicle(s). Delete the proforma first.");
+
+        //    if (await _context.JobCardCustomers.AnyAsync(j => selected.Contains(j.ChassisNo)))
+        //        return Fail("Job card already created for a selected vehicle. Cannot delete.");
+
+        //    if (await _context.Hsrporders.AnyAsync(h => selected.Contains(h.ChassisNo)))
+        //        return Fail("HSRP order already created for a selected vehicle. Cannot delete.");
+
+        //    if (await _context.VehicleStockTransferDetails.AnyAsync(t => selected.Contains(t.ChassisNo)))
+        //        return Fail("Vehicle stock transfer already done for a selected vehicle. Cannot delete.");
+
+        //    //await using var tx = await _context.Database.BeginTransactionAsync();
+        //    //try
+        //    //{
+        //    //    await _context.LotinspectionDetails
+        //    //        .Where(d => selected.Contains(d.ChassisNo))
+        //    //        .ExecuteDeleteAsync();
+
+        //    //    await _context.ChassisBatteryDetails
+        //    //        .Where(x => selected.Contains(x.ChassisNo))
+        //    //        .ExecuteDeleteAsync();
+
+        //    //    await _context.ChassisDetails
+        //    //        .Where(x => selected.Contains(x.ChassisNo))
+        //    //        .ExecuteDeleteAsync();
+
+        //    //    var removed = await _context.VehicleInwards
+        //    //        .Where(x => selected.Contains(x.ChasisNo))
+        //    //        .ExecuteDeleteAsync();
+
+        //    //    var remainingInvoices = await _context.VehicleInwards
+        //    //        .Where(x => invoiceNos.Contains(x.InvoiceNo))
+        //    //        .Select(x => x.InvoiceNo)
+        //    //        .Distinct()
+        //    //        .ToListAsync();
+
+        //    //    var emptyInvoices = invoiceNos.Except(remainingInvoices).ToList();
+
+        //    //    if (emptyInvoices.Count > 0)
+        //    //    {
+        //    //        var lotHeaderIds = await _context.LotinspectionHeaders
+        //    //            .Where(h => emptyInvoices.Contains(h.InvoiceNo))
+        //    //            .Select(h => h.Id)
+        //    //            .ToListAsync();
+
+        //    //        await _context.LotinspectionDetails
+        //    //            .Where(d => lotHeaderIds.Contains(d.LotHeaderId))
+        //    //            .ExecuteDeleteAsync();
+
+        //    //        await _context.LotinspectionHeaders
+        //    //            .Where(h => lotHeaderIds.Contains(h.Id))
+        //    //            .ExecuteDeleteAsync();
+        //    //    }
+
+        //    //    await tx.CommitAsync();
+
+        //    //    if (removed == 0)
+        //    //        return Fail("No matching vehicle records were deleted.");
+
+        //    //    return new ApiResponse
+        //    //    {
+        //    //        Valid = true,
+        //    //        Description = $"{removed} vehicle(s) deleted from {invoiceNos.Count} invoice(s).",
+        //    //        Value = new List<ApiResponseValue>()
+        //    //    };
+        //    //}
+        //    //catch
+        //    //{
+        //    //    await tx.RollbackAsync();
+        //    //    throw;
+        //    //}
+
+        //    await using var tx = await _context.Database.BeginTransactionAsync();
+        //    try
+        //    {
+        //        await _context.LotinspectionDetails
+        //            .Where(d => selected.Contains(d.ChassisNo))
+        //            .ExecuteDeleteAsync();
+
+        //        await _context.ChassisBatteryDetails
+        //            .Where(x => selected.Contains(x.ChassisNo))
+        //            .ExecuteDeleteAsync();
+
+        //        await _context.ChassisDetails
+        //            .Where(x => selected.Contains(x.ChassisNo))
+        //            .ExecuteDeleteAsync();
+
+        //        var rowsToRevert = await _context.VehicleInwards
+        //            .Where(x => selected.Contains(x.ChasisNo))
+        //            .AsNoTracking()
+        //            .ToListAsync();
+
+        //        var moduleType = rowsToRevert.Any(r => r.IsD2d == true)
+        //            ? "D2D"
+        //            : "Sell Invoice";
+
+        //        await DeletedInvoiceAuditHelper.LogVehicleDeletedAsync(
+        //            _context,
+        //            moduleType: moduleType,
+        //            rows: rowsToRevert,
+        //            deletedBy: userId,
+        //            deletedFrom: "Inward Grid"
+        //        );
+
+        //        var updated = await _context.VehicleInwards
+        //            .Where(x => selected.Contains(x.ChasisNo))
+        //            .ExecuteUpdateAsync(setters => setters
+        //                .SetProperty(x => x.IsAccepted, false)
+        //                .SetProperty(x => x.UpdatedBy, userId)
+        //                .SetProperty(x => x.UpdatedDate, DateTime.Now)
+        //            );
+
+
+        //        var stillAcceptedInvoices = await _context.VehicleInwards
+        //            .Where(x => invoiceNos.Contains(x.InvoiceNo) && x.IsAccepted == true)
+        //            .Select(x => x.InvoiceNo)
+        //            .Distinct()
+        //            .ToListAsync();
+
+        //        var revertedInvoices = invoiceNos.Except(stillAcceptedInvoices).ToList();
+
+        //        if (revertedInvoices.Count > 0)
+        //        {
+        //            var lotHeaderIds = await _context.LotinspectionHeaders
+        //                .Where(h => revertedInvoices.Contains(h.InvoiceNo))
+        //                .Select(h => h.Id)
+        //                .ToListAsync();
+
+        //            await _context.LotinspectionDetails
+        //                .Where(d => lotHeaderIds.Contains(d.LotHeaderId))
+        //                .ExecuteDeleteAsync();
+
+        //            await _context.LotinspectionHeaders
+        //                .Where(h => lotHeaderIds.Contains(h.Id))
+        //                .ExecuteDeleteAsync();
+        //        }
+
+        //        await tx.CommitAsync();
+
+        //        if (updated == 0)
+        //            return Fail("No matching vehicle records were updated.");
+
+        //        return new ApiResponse
+        //        {
+        //            Valid = true,
+        //            Description = $"{updated} vehicle(s) reverted to Sell Invoice notification from {invoiceNos.Count} invoice(s).",
+        //            Value = new List<ApiResponseValue>()
+        //        };
+        //    }
+        //    catch
+        //    {
+        //        await tx.RollbackAsync();
+        //        throw;
+        //    }
+        //}
 
         public async Task<ApiResponse> DeleteVehiclesAsync(List<string> chassisNos, string userId)
         {
@@ -580,12 +837,12 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
                 return Fail("Select at least one vehicle.");
 
             var inwardRows = await _context.VehicleInwards
-                .Where(x => selected.Contains(x.ChasisNo))
+                .Where(x => x.ChasisNo != null && selected.Contains(x.ChasisNo) && x.IsDeleted != true)
                 .Select(x => new { x.ChasisNo, x.InvoiceNo })
                 .ToListAsync();
 
             if (inwardRows.Count == 0)
-                return Fail("Selected vehicle(s) not found in Vehicle Inward.");
+                return Fail("Selected vehicle(s) not found or already deleted in Vehicle Inward.");
 
             var invoiceNos = inwardRows
                 .Select(r => r.InvoiceNo)
@@ -594,7 +851,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
                 .ToList();
 
             var invoiceChassis = await _context.VehicleInwards
-                .Where(x => invoiceNos.Contains(x.InvoiceNo) && x.ChasisNo != null)
+                .Where(x => x.InvoiceNo != null && invoiceNos.Contains(x.InvoiceNo) && x.ChasisNo != null && x.IsDeleted != true)
                 .Select(x => new { x.ChasisNo, x.InvoiceNo })
                 .ToListAsync();
 
@@ -647,114 +904,24 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
             if (await _context.VehicleStockTransferDetails.AnyAsync(t => selected.Contains(t.ChassisNo)))
                 return Fail("Vehicle stock transfer already done for a selected vehicle. Cannot delete.");
 
-            //await using var tx = await _context.Database.BeginTransactionAsync();
-            //try
-            //{
-            //    await _context.LotinspectionDetails
-            //        .Where(d => selected.Contains(d.ChassisNo))
-            //        .ExecuteDeleteAsync();
-
-            //    await _context.ChassisBatteryDetails
-            //        .Where(x => selected.Contains(x.ChassisNo))
-            //        .ExecuteDeleteAsync();
-
-            //    await _context.ChassisDetails
-            //        .Where(x => selected.Contains(x.ChassisNo))
-            //        .ExecuteDeleteAsync();
-
-            //    var removed = await _context.VehicleInwards
-            //        .Where(x => selected.Contains(x.ChasisNo))
-            //        .ExecuteDeleteAsync();
-
-            //    var remainingInvoices = await _context.VehicleInwards
-            //        .Where(x => invoiceNos.Contains(x.InvoiceNo))
-            //        .Select(x => x.InvoiceNo)
-            //        .Distinct()
-            //        .ToListAsync();
-
-            //    var emptyInvoices = invoiceNos.Except(remainingInvoices).ToList();
-
-            //    if (emptyInvoices.Count > 0)
-            //    {
-            //        var lotHeaderIds = await _context.LotinspectionHeaders
-            //            .Where(h => emptyInvoices.Contains(h.InvoiceNo))
-            //            .Select(h => h.Id)
-            //            .ToListAsync();
-
-            //        await _context.LotinspectionDetails
-            //            .Where(d => lotHeaderIds.Contains(d.LotHeaderId))
-            //            .ExecuteDeleteAsync();
-
-            //        await _context.LotinspectionHeaders
-            //            .Where(h => lotHeaderIds.Contains(h.Id))
-            //            .ExecuteDeleteAsync();
-            //    }
-
-            //    await tx.CommitAsync();
-
-            //    if (removed == 0)
-            //        return Fail("No matching vehicle records were deleted.");
-
-            //    return new ApiResponse
-            //    {
-            //        Valid = true,
-            //        Description = $"{removed} vehicle(s) deleted from {invoiceNos.Count} invoice(s).",
-            //        Value = new List<ApiResponseValue>()
-            //    };
-            //}
-            //catch
-            //{
-            //    await tx.RollbackAsync();
-            //    throw;
-            //}
-
             await using var tx = await _context.Database.BeginTransactionAsync();
             try
             {
-                await _context.LotinspectionDetails
-                    .Where(d => selected.Contains(d.ChassisNo))
-                    .ExecuteDeleteAsync();
+                var rowsToRevert = await _context.VehicleInwards
+                    .Where(x => x.ChasisNo != null && selected.Contains(x.ChasisNo) && x.IsDeleted != true)
+                    .AsNoTracking()
+                    .ToListAsync();
 
-                await _context.ChassisBatteryDetails
-                    .Where(x => selected.Contains(x.ChassisNo))
-                    .ExecuteDeleteAsync();
-
-                await _context.ChassisDetails
-                    .Where(x => selected.Contains(x.ChassisNo))
-                    .ExecuteDeleteAsync();
+                if (rowsToRevert.Count == 0)
+                    return Fail("No matching active vehicle records found to revert.");
 
                 var updated = await _context.VehicleInwards
-                    .Where(x => selected.Contains(x.ChasisNo))
+                    .Where(x => x.ChasisNo != null && selected.Contains(x.ChasisNo) && x.IsDeleted != true)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(x => x.IsAccepted, false)
                         .SetProperty(x => x.UpdatedBy, userId)
                         .SetProperty(x => x.UpdatedDate, DateTime.Now)
                     );
-
-
-                var stillAcceptedInvoices = await _context.VehicleInwards
-                    .Where(x => invoiceNos.Contains(x.InvoiceNo) && x.IsAccepted == true)
-                    .Select(x => x.InvoiceNo)
-                    .Distinct()
-                    .ToListAsync();
-
-                var revertedInvoices = invoiceNos.Except(stillAcceptedInvoices).ToList();
-
-                if (revertedInvoices.Count > 0)
-                {
-                    var lotHeaderIds = await _context.LotinspectionHeaders
-                        .Where(h => revertedInvoices.Contains(h.InvoiceNo))
-                        .Select(h => h.Id)
-                        .ToListAsync();
-
-                    await _context.LotinspectionDetails
-                        .Where(d => lotHeaderIds.Contains(d.LotHeaderId))
-                        .ExecuteDeleteAsync();
-
-                    await _context.LotinspectionHeaders
-                        .Where(h => lotHeaderIds.Contains(h.Id))
-                        .ExecuteDeleteAsync();
-                }
 
                 await tx.CommitAsync();
 
