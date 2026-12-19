@@ -775,4 +775,61 @@ public sealed class LocalPartsController : ControllerBase
             : GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
         return canAccessAllDealers || isDealer;
     }
+
+
+    [HttpDelete("d2d/notifications/{d2dBillNo}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DeleteD2DNotification(
+    string d2dBillNo,
+    CancellationToken cancellationToken)
+    {
+        string? dealerCode;
+        bool canAccessAllDealers;
+        if (!TryGetCallerScope(out dealerCode, out canAccessAllDealers))
+        {
+            if (!User.IsInRole("Employee"))
+                return Forbid();
+            dealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
+            canAccessAllDealers = false;
+        }
+        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(dealerCode))
+            return Unauthorized("Dealer code not found.");
+
+        var deletedBy = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrWhiteSpace(deletedBy))
+            return Unauthorized("User not authorized.");
+
+        try
+        {
+            var ok = await _localPartsService.DeleteD2DNotificationAsync(
+                d2dBillNo,
+                dealerCode,
+                canAccessAllDealers,
+                deletedBy,
+                cancellationToken);
+            return Ok(new { valid = ok, description = $"Part D2D {d2dBillNo} moved to Deleted Invoices." });
+        }
+        catch (LocalPartsValidationException ex)
+        {
+            return BadRequest(new { valid = false, message = ex.Message });
+        }
+        catch (LocalPartsNotFoundException ex)
+        {
+            return NotFound(new { valid = false, message = ex.Message });
+        }
+        catch (LocalPartsConflictException ex)
+        {
+            return Conflict(new { valid = false, message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to delete Part D2D notification {D2DBillNo}.", d2dBillNo);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { valid = false, message = "Unable to delete Part D2D notification." });
+        }
+    }
 }

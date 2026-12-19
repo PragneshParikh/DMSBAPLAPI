@@ -274,7 +274,7 @@ namespace DMS_BAPL_Data.Repositories.PartInwardRepo
         {
             return await _context.PartsInwards
                 .AsNoTracking()
-                .Where(x => x.LocCode == locationCode && x.IsAccepted == false)
+                .Where(x => x.LocCode == locationCode && x.IsAccepted == false && x.IsDeleted != true)
                 .ToListAsync();
         }
 

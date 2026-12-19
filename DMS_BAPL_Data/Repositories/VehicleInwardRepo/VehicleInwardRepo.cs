@@ -189,11 +189,18 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
                     .Distinct()
                     .ToList();
 
+                //var latestHistories = await _context.ChassisDetailsD2dhistories
+                //    .Where(x => chassisNos.Contains(x.ChassisNo) && x.DealerCode == dealerCode && !x.IsDeleted)
+                //    .GroupBy(x => x.ChassisNo)
+                //    .Select(g => g.OrderByDescending(x => x.CreatedDate).First())
+                //    .ToListAsync();
                 var latestHistories = await _context.ChassisDetailsD2dhistories
-                    .Where(x => chassisNos.Contains(x.ChassisNo) && x.DealerCode == dealerCode && !x.IsDeleted)
-                    .GroupBy(x => x.ChassisNo)
-                    .Select(g => g.OrderByDescending(x => x.CreatedDate).First())
-                    .ToListAsync();
+                 .Where(x => chassisNos.Contains(x.ChassisNo)
+                 && (isAdminOrAll || x.DealerCode == dealerCode)
+                 && !x.IsDeleted)
+                .GroupBy(x => x.ChassisNo)
+                .Select(g => g.OrderByDescending(x => x.CreatedDate).First())
+                .ToListAsync();
 
                 var dealerCodes = latestHistories.SelectMany(x => new[] { x.DealerCode, x.IssueingDealerCode }).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
 
@@ -914,6 +921,16 @@ namespace DMS_BAPL_Data.Repositories.VehicleDispatchRepo
 
                 if (rowsToRevert.Count == 0)
                     return Fail("No matching active vehicle records found to revert.");
+
+                var moduleType = rowsToRevert.Any(r => r.IsD2d == true) ? "D2D" : "Sell Invoice";
+
+                await DeletedInvoiceAuditHelper.LogVehicleDeletedAsync(
+                    _context,
+                    moduleType: moduleType,
+                    rows: rowsToRevert,
+                    deletedBy: userId,
+                    deletedFrom: "Inward Grid"
+                );
 
                 var updated = await _context.VehicleInwards
                     .Where(x => x.ChasisNo != null && selected.Contains(x.ChasisNo) && x.IsDeleted != true)
