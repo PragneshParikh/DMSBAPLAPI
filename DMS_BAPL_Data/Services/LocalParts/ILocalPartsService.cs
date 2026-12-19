@@ -105,4 +105,12 @@ public interface ILocalPartsService
         bool canAccessAllDealers,
         string createdBy,
         CancellationToken cancellationToken);
+
+
+    Task<bool> DeleteD2DNotificationAsync(
+    string d2dBillNo,
+    string? dealerScope,
+    bool canAccessAllDealers,
+    string deletedBy,
+    CancellationToken cancellationToken);
 }

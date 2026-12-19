@@ -119,5 +119,63 @@ namespace DMS_BAPL_Data.Helpers
 
             await context.SaveChangesAsync();
         }
+
+
+        // 3. PartsInventory (Part D2D Notification Soft-Delete)
+        public static async Task LogPartsD2DDeletedAsync(
+            BapldmsvadContext context,
+            string moduleType,
+            IEnumerable<PartsInventory> rows,
+            string? deletedBy,
+            string deletedFrom)
+        {
+            var list = rows?.ToList() ?? new List<PartsInventory>();
+            if (list.Count == 0) return;
+
+            var source = string.IsNullOrWhiteSpace(deletedFrom) ? "Notification" : deletedFrom.Trim();
+            var user = string.IsNullOrWhiteSpace(deletedBy) ? "System" : deletedBy.Trim();
+
+            var grouped = list.GroupBy(x => new
+            {
+                InvoiceNo = (x.BatchNo ?? x.VoucherNo ?? string.Empty).Trim(),
+                DealerCode = (x.VendorCode ?? string.Empty).Trim(),
+                LocCode = (x.DealerLocation ?? string.Empty).Trim()
+            });
+
+            foreach (var g in grouped)
+            {
+                var first = g.First();
+                decimal totalAmount = g.Sum(r => r.TotalRate != 0m ? r.TotalRate : (decimal)r.BatchTransQty * r.PurchaseRate);
+
+                context.DeletedInvoicesLog.Add(new DeletedInvoicesLog
+                {
+                    ModuleType = moduleType, // "Part D2D"
+                    DeletedFrom = source,   // "Notification"
+                    InvoiceNo = g.Key.InvoiceNo,
+                    InvoiceDate = first.TransDate.ToDateTime(TimeOnly.MinValue),
+                    DealerCode = string.IsNullOrWhiteSpace(g.Key.DealerCode) ? null : g.Key.DealerCode,
+                    LocCode = string.IsNullOrWhiteSpace(g.Key.LocCode) ? null : g.Key.LocCode,
+                    ItemCount = g.Count(),
+                    TotalAmount = totalAmount,
+                    RawDetailsJson = JsonSerializer.Serialize(g.Select(r => new
+                    {
+                        r.Id,
+                        r.BatchNo,
+                        r.VoucherNo,
+                        r.ItemCode,
+                        r.BatchOpeningQty,
+                        r.BatchTransQty,
+                        r.BatchClosingQty,
+                        r.PurchaseRate,
+                        r.TotalRate,
+                        r.Potype
+                    })),
+                    DeletedBy = user,
+                    DeletedDate = DateTime.Now
+                });
+            }
+
+            await context.SaveChangesAsync();
+        }
     }
 }
