@@ -237,12 +237,20 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                             id = menu.Id,
                             label = menu.MenuName,
                             icon = "ri-dashboard-2-line",
+                            // 19.12.2026 a page holding sub-pages (3rd level) keeps its parent and module,
+                            // so the sidebar shows it only under its own module (ShowRoom / WorkShop / Account)
+                            parentId = menu.ParentMenuId,
+                            module = menu.ParentMenuId == null ? null : menu.ModuleName,
                             isCollapsed = true,
                             subItems = children
                         };
                     }
 
                     if (!allowedSubMenuIds.Contains(menu.Id))
+                        return null;
+
+                    // 19.12.2026 a page without a path is a group only - never show it as a link
+                    if (menu.ParentMenuId != null && string.IsNullOrWhiteSpace(menu.PathName))
                         return null;
 
                     return new MenuMasterViewModel

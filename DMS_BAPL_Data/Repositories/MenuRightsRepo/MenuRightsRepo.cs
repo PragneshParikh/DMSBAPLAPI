@@ -130,6 +130,22 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                             SerialNo = child.SerialNo,
                             Permission = permission
                         });
+
+                        // 19.12.2026 pages under this page (3rd level), listed right after it
+                        foreach (var grand in allMenus.Where(m => m.ParentMenuId == child.Id).OrderBy(m => m.SerialNo))
+                        {
+                            rightsLookup.TryGetValue(grand.Id, out var grandPermission);
+                            group.SubMenus.Add(new SubMenuRightViewModel
+                            {
+                                SubMenuId = grand.Id,
+                                MenuName = grand.MenuName,
+                                PathName = grand.PathName,
+                                ModuleName = grand.ModuleName ?? child.ModuleName,
+                                SerialNo = grand.SerialNo,
+                                Permission = grandPermission,
+                                ParentSubMenuId = child.Id
+                            });
+                        }
                     }
                 }
                 else

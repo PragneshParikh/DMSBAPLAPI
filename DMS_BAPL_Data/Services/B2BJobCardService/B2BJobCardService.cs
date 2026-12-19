@@ -434,7 +434,16 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
         // ===================================================================== list / detail
         public async Task<B2BPagedDto<B2BJobCardListRowDto>> ListAsync(B2BCaller caller, B2BJobCardFilter f, CancellationToken ct)
         {
-            var q = _db.JobCards.AsNoTracking().AsQueryable();
+            var group = (f.StatusGroup ?? "").Trim().ToLowerInvariant();
+            // 19.12.2026 dashboard "MT Done, RB Pending": a Material Transfer (not cancelled) and no live Repair Bill
+            var q = (group == "mtpending"
+                    ? _db.JobCards.FromSqlRaw(@"SELECT j.* FROM dbo.JobCards j
+WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id AND ISNULL(m.Status, '') <> 'Cancelled')
+  AND NOT EXISTS (SELECT 1 FROM dbo.RepairBillDocs r WHERE r.JobCardId = j.Id AND ISNULL(r.IsDeleted, 0) = 0)")
+                    : _db.JobCards)
+                .AsNoTracking().AsQueryable();
+            if (group == "open") q = q.Where(j => j.Status != JcsJobCardStatus.Closed && j.Status != JcsJobCardStatus.Cancelled);
+            else if (group == "closed") q = q.Where(j => j.Status == JcsJobCardStatus.Closed);
             if (!caller.IsAdmin || !string.IsNullOrWhiteSpace(f.DealerCode))
             {
                 var dealer = await ResolveDealerAsync(caller, f.DealerCode, true, ct);
