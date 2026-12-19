@@ -260,10 +260,22 @@ namespace DMS_BAPL_Data.Services.MenuMasterAdminService
                 if (current != null && parentId == current.Id) throw new ArgumentException("A menu cannot be its own parent.");
                 var parent = await _context.MenuMasters.AsNoTracking().FirstOrDefaultAsync(m => m.Id == parentId)
                              ?? throw new ArgumentException($"Parent menu {parentId} was not found.");
-                if (parent.ParentMenuId != null) throw new ArgumentException($"\"{parent.MenuName}\" is itself a sub-menu. Choose a top-level menu as parent.");
-                if (current != null && await _context.MenuMasters.AnyAsync(m => m.ParentMenuId == current.Id))
-                    throw new ArgumentException($"\"{current.MenuName}\" has sub-menus, so it must stay a top-level menu.");
-                if (path.Length == 0) throw new ArgumentException("Page path is required for a sub-menu (e.g. /vehicle-sale-report).");
+                // 19.12.2026 up to 3 levels: Menu > Page > Sub-page (e.g. Dashboard > Job Card Dashboard > B2C Job Card Dashboard)
+                var childIds = current == null ? new List<int>()
+                    : await _context.MenuMasters.Where(m => m.ParentMenuId == current.Id).Select(m => m.Id).ToListAsync();
+                if (parent.ParentMenuId != null)
+                {
+                    var grandParent = await _context.MenuMasters.AsNoTracking().FirstOrDefaultAsync(m => m.Id == parent.ParentMenuId);
+                    if (grandParent == null || grandParent.ParentMenuId != null)
+                        throw new ArgumentException($"\"{parent.MenuName}\" is already a sub-page. Choose a top-level menu or one of its pages as parent.");
+                    if (childIds.Count > 0)
+                        throw new ArgumentException($"\"{current!.MenuName}\" has sub-pages, so it cannot go under another page.");
+                }
+                else if (childIds.Count > 0 && await _context.MenuMasters.AnyAsync(m => m.ParentMenuId != null && childIds.Contains(m.ParentMenuId.Value)))
+                    throw new ArgumentException($"\"{current!.MenuName}\" has pages with sub-pages, so it must stay a top-level menu.");
+                // a page that holds sub-pages may be a group only (no path)
+                if (path.Length == 0 && childIds.Count == 0)
+                    throw new ArgumentException("Page path is required for a page (e.g. /vehicle-sale-report). Only a page that holds sub-pages may have no path.");
             }
             else path = "";   // top-level menus are groups, not pages
 

@@ -201,6 +201,9 @@ namespace DMS_BAPL_Data.JobCardScanner
         public string? CustomerName { get; set; }
         public string? ServiceLocationCode { get; set; }
         public string? Status { get; set; }
+        /// <summary>19.12.2026 dashboard drill-down: open (not Closed / Cancelled), closed, or mtPending
+        /// (Material Transfer done, no Repair Bill yet) - the same rules as the Job Card dashboards.</summary>
+        public string? StatusGroup { get; set; }
         public int PageIndex { get; set; } = 1;
         public int PageSize { get; set; } = 10;
     }
