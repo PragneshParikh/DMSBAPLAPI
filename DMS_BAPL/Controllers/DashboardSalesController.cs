@@ -112,14 +112,15 @@ namespace DMS_BAPL_Api.Controllers
 
         // ─────────────────────────────────────────────────────────── monthly (this year vs last year)
         [HttpGet("monthly")]
-        public async Task<IActionResult> Monthly([FromQuery] string? source, [FromQuery] int? year, CancellationToken ct = default)
+        public async Task<IActionResult> Monthly([FromQuery] string? source, [FromQuery] int? year, [FromQuery] bool fy = false, CancellationToken ct = default)
         {
             try
             {
+                // 19.12.2026 fy=true: year = financial-year start (FY y-(y+1) = 01.04.y - 31.03.y+1); months run Apr..Mar
                 var y = year is >= 2000 and <= 2100 ? year.Value : DateTime.Today.Year;
                 var dealers = DealerScope();
-                var from = new DateTime(y - 1, 1, 1);
-                var toExcl = new DateTime(y + 1, 1, 1);
+                var from = fy ? new DateTime(y - 1, 4, 1) : new DateTime(y - 1, 1, 1);
+                var toExcl = fy ? new DateTime(y + 1, 4, 1) : new DateTime(y + 1, 1, 1);
                 var counts = new Dictionary<(int Y, int M), int>();
 
                 if (IsHistorical(source))
@@ -140,7 +141,20 @@ namespace DMS_BAPL_Api.Controllers
                 }
 
                 int[] Months(int yy) => Enumerable.Range(1, 12).Select(m => counts.TryGetValue((yy, m), out var c) ? c : 0).ToArray();
-                return Ok(new { source = IsHistorical(source) ? "historical" : "current", year = y, months = Months(y), previousYear = y - 1, previousMonths = Months(y - 1) });
+                // FY: Apr..Dec of the start year, then Jan..Mar of the next year
+                int[] FyMonths(int start) => Enumerable.Range(0, 12).Select(i =>
+                {
+                    var cy = i < 9 ? start : start + 1;
+                    var cm = i < 9 ? i + 4 : i - 8;
+                    return counts.TryGetValue((cy, cm), out var c) ? c : 0;
+                }).ToArray();
+                return Ok(new
+                {
+                    source = IsHistorical(source) ? "historical" : "current",
+                    fy,
+                    year = y, months = fy ? FyMonths(y) : Months(y),
+                    previousYear = y - 1, previousMonths = fy ? FyMonths(y - 1) : Months(y - 1)
+                });
             }
             catch (Exception ex) { return Fail(ex, "monthly"); }
         }
