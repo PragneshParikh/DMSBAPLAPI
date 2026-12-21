@@ -1,7 +1,8 @@
+using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Helpers;
+using Microsoft.EntityFrameworkCore;
 using System.Data;
 using System.Globalization;
-using DMS_BAPL_Data.DBModels;
-using Microsoft.EntityFrameworkCore;
 
 namespace DMS_BAPL_Data.Services.LocalParts;
 
@@ -850,16 +851,60 @@ public sealed class LocalPartsService : ILocalPartsService
         }).ToList();
     }
 
+    //public async Task<IReadOnlyList<PartsD2DNotificationResponse>> GetD2DNotificationsAsync(
+    //    string dealerScope,
+    //    CancellationToken cancellationToken)
+    //{
+    //    if (string.IsNullOrWhiteSpace(dealerScope))
+    //        throw new LocalPartsValidationException("Dealer code is required.");
+
+    //    var transactions = await GetD2DHistoryAsync(dealerScope, false, cancellationToken);
+
+    //    return transactions
+    //        .Where(transaction => transaction.IsIncomingForCaller)
+    //        .GroupBy(transaction => transaction.D2DBillNo, StringComparer.OrdinalIgnoreCase)
+    //        .Select(group =>
+    //        {
+    //            var first = group.First();
+    //            return new PartsD2DNotificationResponse(
+    //                first.D2DBillNo,
+    //                first.Prefix,
+    //                first.Date,
+    //                first.ReceivedDate,
+    //                first.FromLocationName,
+    //                first.FromDealerCode,
+    //                group.Count(),
+    //                group.All(transaction => transaction.IsReceived));
+    //        })
+    //        .OrderByDescending(notification => notification.ReceivedDate)
+    //        .ToList();
+    //}
+
     public async Task<IReadOnlyList<PartsD2DNotificationResponse>> GetD2DNotificationsAsync(
-        string dealerScope,
-        CancellationToken cancellationToken)
+    string dealerScope,
+    CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(dealerScope))
             throw new LocalPartsValidationException("Dealer code is required.");
 
         var transactions = await GetD2DHistoryAsync(dealerScope, false, cancellationToken);
+
+        var deletedBillNos = await _context.DeletedInvoicesLog
+            .AsNoTracking()
+            .Where(d => d.DeletedFrom == "Notification" && d.ModuleType == "Part D2D")
+            .Select(d => d.InvoiceNo)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var deletedSet = deletedBillNos
+            .Where(no => !string.IsNullOrWhiteSpace(no))
+            .Select(no => no.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         return transactions
-            .Where(transaction => transaction.IsIncomingForCaller)
+            .Where(transaction =>
+                transaction.IsIncomingForCaller &&
+                !deletedSet.Contains((transaction.D2DBillNo ?? string.Empty).Trim()))
             .GroupBy(transaction => transaction.D2DBillNo, StringComparer.OrdinalIgnoreCase)
             .Select(group =>
             {
@@ -1524,5 +1569,98 @@ public sealed class LocalPartsService : ILocalPartsService
 
         return await query.FirstOrDefaultAsync(cancellationToken)
             ?? throw new LocalPartsNotFoundException("Workshop location was not found or is not accessible.");
+    }
+
+
+    public async Task<bool> DeleteD2DNotificationAsync(
+    string d2dBillNo,
+    string? dealerScope,
+    bool canAccessAllDealers,
+    string deletedBy,
+    CancellationToken cancellationToken)
+    {
+        var billNo = (d2dBillNo ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(billNo))
+            throw new LocalPartsValidationException("D2D bill number is required.");
+        if (string.IsNullOrWhiteSpace(deletedBy))
+            throw new LocalPartsValidationException("Authenticated user information is required.");
+        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(dealerScope))
+            throw new LocalPartsValidationException("Dealer code is required.");
+
+        var scopeCodes = (dealerScope ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable,
+            cancellationToken);
+        try
+        {
+            var targets = await _context.PartsInventories
+                .Where(stock => stock.BatchNo == billNo && stock.Potype == "D2D-TARGET")
+                .ToListAsync(cancellationToken);
+
+            if (!canAccessAllDealers)
+                targets = targets.Where(t => scopeCodes.Contains(t.VendorCode ?? string.Empty)).ToList();
+
+            if (targets.Count == 0)
+                throw new LocalPartsNotFoundException("Part D2D notification was not found or is not accessible.");
+
+            if (targets.Any(t => t.PostTransaction == 1))
+                throw new LocalPartsConflictException("Part D2D receipt is already received; cannot delete from notification.");
+
+            var sources = await _context.PartsInventories
+                .Where(stock => stock.BatchNo == billNo && stock.Potype == "D2D-SOURCE")
+                .ToListAsync(cancellationToken);
+
+            var rowsToLog = targets.Concat(sources).ToList();
+
+            var alreadyLogged = await _context.DeletedInvoicesLog
+                .AsNoTracking()
+                .AnyAsync(d => d.InvoiceNo == billNo
+                            && d.DeletedFrom == "Notification"
+                            && d.ModuleType == "Part D2D", cancellationToken);
+
+            if (!alreadyLogged)
+            {
+                await DeletedInvoiceAuditHelper.LogPartsD2DDeletedAsync(
+                    _context,
+                    moduleType: "Part D2D",
+                    rows: rowsToLog,
+                    deletedBy: deletedBy,
+                    deletedFrom: "Notification"
+                );
+            }
+
+            var deletedAt = DateTime.Now;
+            foreach (var target in targets)
+            {
+                target.Potype = "D2D-VOID-TARGET";
+                target.BatchTransQty = 0;
+                target.BatchClosingQty = target.BatchOpeningQty;
+                target.TotalRate = 0;
+                target.UpdatedBy = deletedBy;
+                target.UpdatedDate = deletedAt;
+            }
+
+            foreach (var source in sources)
+            {
+                source.Potype = "D2D-VOID-SOURCE";
+                source.BatchTransQty = 0;
+                source.BatchClosingQty = source.BatchOpeningQty;
+                source.TotalRate = 0;
+                source.UpdatedBy = deletedBy;
+                source.UpdatedDate = deletedAt;
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return true;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
 }
