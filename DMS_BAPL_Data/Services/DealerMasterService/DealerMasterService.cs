@@ -254,6 +254,9 @@ namespace DMS_BAPL_Data.Services.DealerMasterService
             }
         }
 
+        public Task<DealerMaster?> UpdateErpPartyCode(string dealerCode, string? erpPartyCode, string userId) =>
+            _dealerMasterRepo.UpdateErpPartyCode(dealerCode, erpPartyCode, userId);
+
         // Get dealer by dealer code
         public async Task<DealerMaster> GetDealerByCode(string dealerCode)
         {

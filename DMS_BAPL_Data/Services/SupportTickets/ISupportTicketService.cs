@@ -79,12 +79,22 @@ public interface ISupportTicketService
     Task<IReadOnlyList<SupportTicketNotificationItemDto>> GetNotificationsAsync(
         string userId,
         bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         CancellationToken cancellationToken);
     Task<SupportTicketDto?> GetByIdAsync(
         Guid ticketId,
         string userId,
         bool isAdmin,
+        string? dealerCode,
+        CancellationToken cancellationToken);
+    Task<SupportTicketDto?> UpdateDetailsAsync(
+        Guid ticketId,
+        UpdateSupportTicketDetailsRequest request,
+        string userId,
+        string displayName,
+        bool isAdmin,
+        bool isEmployee,
         string? dealerCode,
         CancellationToken cancellationToken);
     Task<SupportTicketUnreadCountDto> GetUnreadCountAsync(
@@ -101,7 +111,6 @@ public interface ISupportTicketService
         Guid ticketId,
         string actorUserId,
         bool isAdmin,
-        bool isEmployee,
         bool forSupportQuestion,
         string? dealerCode,
         CancellationToken cancellationToken);
@@ -110,10 +119,10 @@ public interface ISupportTicketService
         string activityType,
         string message,
         IReadOnlyList<string> recipientUserIds,
+        IReadOnlyList<SupportTicketUpload> uploads,
         string actorUserId,
         string actorDisplayName,
         bool isAdmin,
-        bool isEmployee,
         string? dealerCode,
         CancellationToken cancellationToken);
     Task<SupportTicketDownload?> GetAttachmentAsync(

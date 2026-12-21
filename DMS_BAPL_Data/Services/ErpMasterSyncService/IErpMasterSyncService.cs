@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 ﻿using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -21,6 +22,12 @@ namespace DMS_BAPL_Data.Services.ErpMasterSyncService
         /// (address, pin, contact person; name / mobile / email only when blank in DMS). Never changes Active.
         /// </summary>
         Task<ErpSyncResult> SyncDealersFromErpAsync(string? dealerCode, bool apply, string userId, CancellationToken ct);
+
+        Task<List<ErpPartyCodeCandidate>> SearchPartyCodesAsync(
+            string dealerName,
+            string? mobile,
+            string? email,
+            CancellationToken ct);
 
         /// <summary>
         /// UAT_ERP_LocatonList (exact headers). Showroom -> Showroom (1), Store -> Workshop (2), Yard -> Yard (3);

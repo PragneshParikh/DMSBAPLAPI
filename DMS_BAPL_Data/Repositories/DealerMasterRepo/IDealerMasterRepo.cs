@@ -19,6 +19,7 @@ namespace DMS_BAPL_Data.Repositories.DealerMasterRepository
         Task<DealerMaster?> UpdateDealerAsync(int id, DealerMasterViewModel dealerDto, string userId);
         Task<List<DealerDropdownViewModel>> GetDealerDropdown(string? dealerCode);
         Task<DealerMaster> GetDealerByCode(string? dealerCode);
+        Task<DealerMaster?> UpdateErpPartyCode(string dealerCode, string? erpPartyCode, string userId);
         Task AddDealerToLedgerAsync(DealerMasterViewModel dealer, string userId);
         Task<bool> DealerLedgerExistsAsync(string dealerCode);
         Task BeginTransactionAsync();

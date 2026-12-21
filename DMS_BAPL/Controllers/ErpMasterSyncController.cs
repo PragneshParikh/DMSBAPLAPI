@@ -1,6 +1,7 @@
 ﻿using System.Security.Claims;
 using DMS_BAPL_Data.Services.ErpMasterSyncService;
 using DMS_BAPL_Utils.Helpers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
@@ -66,6 +67,31 @@ namespace DMS_BAPL_Api.Controllers
         [HttpPost("dealers/sync")]
         public Task<IActionResult> SyncDealers([FromQuery] bool apply, [FromQuery] string? dealerCode, CancellationToken ct) =>
             Run(u => _service.SyncDealersFromErpAsync(dealerCode, apply, u, ct), "Dealer ERP sync");
+
+        [HttpGet("party-codes")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        public async Task<IActionResult> SearchPartyCodes(
+            [FromQuery] string dealerName,
+            [FromQuery] string? mobile,
+            [FromQuery] string? email,
+            CancellationToken ct)
+        {
+            try
+            {
+                var candidates = await _service.SearchPartyCodesAsync(dealerName, mobile, email, ct);
+                return Ok(candidates);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (SqlException ex)
+            {
+                _logger.LogError(ex, "ERP PartyCode lookup failed for dealer name {DealerName}", dealerName);
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Could not search the ERP customer master. Verify the API's ERP database connection." });
+            }
+        }
 
         [HttpPost("locations/import")]
         [RequestSizeLimit(50_000_000)]

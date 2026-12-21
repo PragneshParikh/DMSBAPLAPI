@@ -69,8 +69,11 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? UpdatedBy { get; set; }
         public DateTime? UpdatedDate { get; set; }
 
+    }
 
-
+    public class UpdateDealerErpPartyCodeRequest
+    {
+        public string? ErpPartyCode { get; set; }
     }
 
     /// <summary>

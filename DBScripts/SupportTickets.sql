@@ -226,6 +226,17 @@ BEGIN
 END;
 GO
 
+IF COL_LENGTH(N'dbo.SupportTicketAttachments', N'ActivityHistoryId') IS NULL
+BEGIN
+    ALTER TABLE dbo.SupportTicketAttachments ADD ActivityHistoryId bigint NULL;
+    ALTER TABLE dbo.SupportTicketAttachments
+        ADD CONSTRAINT FK_SupportTicketAttachments_History
+            FOREIGN KEY (ActivityHistoryId) REFERENCES dbo.SupportTicketHistory(Id);
+    CREATE INDEX IX_SupportTicketAttachments_ActivityHistoryId
+        ON dbo.SupportTicketAttachments (ActivityHistoryId);
+END;
+GO
+
 IF OBJECT_ID(N'dbo.SupportTicketReadStates', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.SupportTicketReadStates

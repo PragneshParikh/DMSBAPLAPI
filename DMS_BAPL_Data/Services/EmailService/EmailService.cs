@@ -102,11 +102,13 @@ namespace DMS_BAPL_Data.Services.EmailService
             string subject,
             string htmlMessage,
             EmailThreadReference? thread,
+            string? replyToAddress,
             CancellationToken cancellationToken)
         {
             var toRecipients = NormalizeRecipients(toEmails);
             if (toRecipients.Length == 0)
                 throw new ArgumentException("At least one valid To address is required.", nameof(toEmails));
+            replyToAddress = NormalizeReplyToAddress(replyToAddress);
             var toSet = toRecipients.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var ccRecipients = NormalizeRecipients(ccEmails)
                 .Where(address => !toSet.Contains(address))
@@ -117,7 +119,7 @@ namespace DMS_BAPL_Data.Services.EmailService
                 !string.IsNullOrWhiteSpace(cfg.TenantId))
             {
                 return await SendThreadedViaGraphAsync(
-                    cfg, toRecipients, ccRecipients, subject, htmlMessage, thread, cancellationToken);
+                    cfg, toRecipients, ccRecipients, subject, htmlMessage, thread, replyToAddress, cancellationToken);
             }
 
             if (thread is not null && !thread.Provider.Equals("Smtp", StringComparison.OrdinalIgnoreCase))
@@ -139,6 +141,8 @@ namespace DMS_BAPL_Data.Services.EmailService
                 if (!thread.LatestId.Equals(thread.RootId, StringComparison.OrdinalIgnoreCase))
                     email.References.Add(thread.LatestId);
             }
+            if (replyToAddress is not null)
+                email.ReplyTo.Add(MailboxAddress.Parse(replyToAddress));
             email.Body = new TextPart(MimeKit.Text.TextFormat.Html) { Text = htmlMessage };
             await SendSmtpAsync(cfg, email, cancellationToken);
 
@@ -284,6 +288,7 @@ namespace DMS_BAPL_Data.Services.EmailService
             string subject,
             string htmlMessage,
             EmailThreadReference? thread,
+            string? replyToAddress,
             CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(cfg.SenderAddress))
@@ -305,13 +310,15 @@ namespace DMS_BAPL_Data.Services.EmailService
 
             if (thread is null)
             {
-                var message = new
+                var message = new Dictionary<string, object>
                 {
-                    subject,
-                    body = new { contentType = "HTML", content = htmlMessage },
-                    toRecipients = toEmails.Select(address => new { emailAddress = new { address } }),
-                    ccRecipients = ccEmails.Select(address => new { emailAddress = new { address } })
+                    ["subject"] = subject,
+                    ["body"] = new { contentType = "HTML", content = htmlMessage },
+                    ["toRecipients"] = toEmails.Select(address => new { emailAddress = new { address } }),
+                    ["ccRecipients"] = ccEmails.Select(address => new { emailAddress = new { address } })
                 };
+                if (replyToAddress is not null)
+                    message["replyTo"] = new[] { new { emailAddress = new { address = replyToAddress } } };
                 using var createRequest = CreateGraphRequest(
                     HttpMethod.Post,
                     $"https://graph.microsoft.com/v1.0/users/{sender}/messages",
@@ -340,12 +347,14 @@ namespace DMS_BAPL_Data.Services.EmailService
                     reply.RootElement.TryGetProperty("conversationId", out var conversation))
                     conversationId = conversation.GetString();
 
-                var replyMessage = new
+                var replyMessage = new Dictionary<string, object>
                 {
-                    body = new { contentType = "HTML", content = htmlMessage },
-                    toRecipients = toEmails.Select(address => new { emailAddress = new { address } }),
-                    ccRecipients = ccEmails.Select(address => new { emailAddress = new { address } })
+                    ["body"] = new { contentType = "HTML", content = htmlMessage },
+                    ["toRecipients"] = toEmails.Select(address => new { emailAddress = new { address } }),
+                    ["ccRecipients"] = ccEmails.Select(address => new { emailAddress = new { address } })
                 };
+                if (replyToAddress is not null)
+                    replyMessage["replyTo"] = new[] { new { emailAddress = new { address = replyToAddress } } };
                 using var updateRequest = CreateGraphRequest(
                     HttpMethod.Patch,
                     $"https://graph.microsoft.com/v1.0/users/{sender}/messages/{Uri.EscapeDataString(draftId)}",
@@ -363,6 +372,20 @@ namespace DMS_BAPL_Data.Services.EmailService
             await EnsureGraphSuccessAsync(sendResponse, cancellationToken);
 
             return new EmailThreadReference("Graph", rootId, draftId, conversationId);
+        }
+
+        private static string? NormalizeReplyToAddress(string? address)
+        {
+            if (string.IsNullOrWhiteSpace(address))
+                return null;
+
+            var trimmed = address.Trim();
+            if (!System.Net.Mail.MailAddress.TryCreate(trimmed, out var parsed) ||
+                !parsed.Address.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "SupportTickets:NoReplyAddress must contain one valid email address.");
+
+            return parsed.Address;
         }
 
         private static HttpRequestMessage CreateGraphRequest(HttpMethod method, string uri, string token)

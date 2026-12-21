@@ -71,11 +71,14 @@ public class BAPLdbIdentityContext : IdentityDbContext<ApplicationUser>
             entity.ToTable("SupportTicketAttachments");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.TicketId);
+            entity.HasIndex(x => x.ActivityHistoryId);
             entity.Property(x => x.OriginalFileName).HasMaxLength(255).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(150).IsRequired();
             entity.Property(x => x.StorageKey).HasMaxLength(300).IsRequired();
             entity.Property(x => x.CreatedAt).HasColumnType("datetimeoffset(7)");
             entity.HasOne<SupportTicket>().WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<SupportTicketHistory>().WithMany()
+                .HasForeignKey(x => x.ActivityHistoryId).OnDelete(DeleteBehavior.NoAction);
         });
 
         builder.Entity<SupportTicketHistory>(entity =>

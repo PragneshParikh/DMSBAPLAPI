@@ -278,14 +278,17 @@ public sealed class SupportTicketRepository(
     public async Task<IReadOnlyList<SupportTicketAssignableUser>> GetTicketHierarchyRecipientsAsync(
         SupportTicket ticket,
         string actorUserId,
-        bool zsmOnly,
+        bool includeAllLevels,
         CancellationToken cancellationToken)
     {
         var employees = await GetTicketHierarchyEmployeesAsync(ticket, cancellationToken);
         var users = await MapEmployeesToIdentityUsersAsync(employees, cancellationToken);
         var vpOrder = SupportTicketCatalog.GetHierarchyOrder(ticket.TeamName, "VP");
-        if (zsmOnly)
-            return users.Where(user => user.HierarchyOrder == vpOrder - 1).ToArray();
+        if (includeAllLevels)
+            return users
+                .Where(user => user.HierarchyOrder <= vpOrder)
+                .OrderBy(user => user.HierarchyOrder)
+                .ToArray();
 
         var actor = users.FirstOrDefault(user =>
             user.User.Id.Equals(actorUserId, StringComparison.Ordinal));
@@ -294,7 +297,7 @@ public sealed class SupportTicketRepository(
 
         return users
             .Where(user => user.HierarchyOrder > actor.HierarchyOrder &&
-                           user.HierarchyOrder < vpOrder)
+                           user.HierarchyOrder <= vpOrder)
             .OrderBy(user => user.HierarchyOrder)
             .ToArray();
     }
@@ -1102,21 +1105,63 @@ public sealed class SupportTicketRepository(
         var result = (await LoadAssignableUsersAsync(assignedIds, cancellationToken))
             .ToDictionary(candidate => candidate.User.Id, StringComparer.Ordinal);
         var missingIds = assignedIds.Where(id => !result.ContainsKey(id)).ToArray();
-        if (missingIds.Length == 0)
+        if (missingIds.Length > 0)
+        {
+            var users = await identityDb.Users.AsNoTracking()
+                .Where(user => missingIds.Contains(user.Id))
+                .ToListAsync(cancellationToken);
+            foreach (var user in users)
+            {
+                result[user.Id] = new SupportTicketAssignableUser(
+                    user,
+                    user.UserName ?? user.Email ?? user.Id,
+                    user.PhoneNumber,
+                    "Assigned",
+                    user.Email);
+            }
+        }
+
+        var usersWithoutPhone = result.Values
+            .Where(assigned => string.IsNullOrWhiteSpace(assigned.PhoneNumber))
+            .ToArray();
+        var employeeEmailKeys = usersWithoutPhone
+            .SelectMany(assigned => new[] { assigned.User.Email, assigned.User.UserName })
+            .Where(email => !string.IsNullOrWhiteSpace(email))
+            .Select(email => NormalizeEmail(email!))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (employeeEmailKeys.Length == 0)
             return result;
 
-        var users = await identityDb.Users.AsNoTracking()
-            .Where(user => missingIds.Contains(user.Id))
+        var employeePhones = await dmsDb.BgEmployeeMasters.AsNoTracking()
+            .Where(employee =>
+                (employee.EmailId != null && employeeEmailKeys.Contains(employee.EmailId.Trim().ToUpper())) ||
+                (employee.Email != null && employeeEmailKeys.Contains(employee.Email.Trim().ToUpper())))
+            .Select(employee => new { employee.EmailId, employee.Email, employee.Mobile })
             .ToListAsync(cancellationToken);
-        foreach (var user in users)
+        var phoneByEmail = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var employee in employeePhones)
         {
-            result[user.Id] = new SupportTicketAssignableUser(
-                user,
-                user.UserName ?? user.Email ?? user.Id,
-                user.PhoneNumber,
-                "Assigned",
-                user.Email);
+            if (string.IsNullOrWhiteSpace(employee.Mobile))
+                continue;
+
+            foreach (var email in new[] { employee.EmailId, employee.Email })
+            {
+                if (!string.IsNullOrWhiteSpace(email))
+                    phoneByEmail.TryAdd(NormalizeEmail(email), employee.Mobile.Trim());
+            }
         }
+
+        foreach (var assigned in usersWithoutPhone)
+        {
+            var phone = new[] { assigned.User.Email, assigned.User.UserName }
+                .Where(email => !string.IsNullOrWhiteSpace(email))
+                .Select(email => phoneByEmail.GetValueOrDefault(NormalizeEmail(email!)))
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+            if (!string.IsNullOrWhiteSpace(phone))
+                result[assigned.User.Id] = assigned with { PhoneNumber = phone };
+        }
+
         return result;
     }
 
@@ -1168,6 +1213,28 @@ public sealed class SupportTicketRepository(
         await identityDb.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task AddActivityAsync(
+        SupportTicket ticket,
+        SupportTicketHistory history,
+        IReadOnlyList<SupportTicketAttachment> attachments,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await identityDb.Database.BeginTransactionAsync(cancellationToken);
+        identityDb.SupportTickets.Update(ticket);
+        identityDb.SupportTicketHistory.Add(history);
+        await identityDb.SaveChangesAsync(cancellationToken);
+
+        foreach (var attachment in attachments)
+            attachment.ActivityHistoryId = history.Id;
+        if (attachments.Count != 0)
+        {
+            identityDb.SupportTicketAttachments.AddRange(attachments);
+            await identityDb.SaveChangesAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     public async Task UpdateEmailThreadAsync(
         SupportTicket ticket,
         CancellationToken cancellationToken)
@@ -1210,6 +1277,7 @@ public sealed class SupportTicketRepository(
                 ticket.AssignedSuperAdminUserId != null &&
                 ticket.Status != "Closed" &&
                 ticket.Status != "Rejected" &&
+                ticket.Status != "Resolved" &&
                 ticket.Status != "Completed")
             .ToArrayAsync(cancellationToken);
 

@@ -102,16 +102,16 @@ public sealed record SupportTicketAssignmentOptionsDto(
     IReadOnlyList<SupportTicketAssigneeDto> Users,
     bool HasHierarchyMapping);
 
-/// <summary>Payload for adding an employee remark, escalation question, or support-team question.</summary>
+/// <summary>Payload for adding an employee remark, escalation question, support question, or reply.</summary>
 public sealed record CreateSupportTicketActivityRequest
 {
-    [Required, RegularExpression("^(EmployeeRemark|AskSuperior|SupportQuestion)$")]
+    [Required, RegularExpression("^(EmployeeRemark|AskSuperior|SupportQuestion|TicketReply)$")]
     public required string ActivityType { get; init; }
 
     [Required, StringLength(2000)]
     public required string Message { get; init; }
 
-    [Required, MaxLength(3)]
+    [MaxLength(10)]
     public IReadOnlyList<string> RecipientUserIds { get; init; } = Array.Empty<string>();
 }
 
@@ -140,7 +140,20 @@ public sealed record SupportTicketHistoryDto(
     string? ToValue,
     string? Note,
     string ChangedByDisplayName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    IReadOnlyList<SupportTicketAttachmentDto> Attachments);
+
+public sealed record UpdateSupportTicketDetailsRequest
+{
+    [Required, StringLength(150)]
+    public required string ContactPersonName { get; init; }
+
+    [Required, StringLength(50)]
+    public required string ContactPersonMobile { get; init; }
+
+    [StringLength(250000)]
+    public string Remarks { get; init; } = string.Empty;
+}
 
 /// <summary>Optional approval request and its current approver for a ticket.</summary>
 public sealed record SupportTicketApprovalDto(
@@ -200,6 +213,7 @@ public sealed record SupportTicketPageDto(
 public sealed record SupportTicketNotificationItemDto(
     Guid TicketId,
     string TicketNumber,
+    string DealerName,
     string Category,
     string Subcategory,
     string TeamName,

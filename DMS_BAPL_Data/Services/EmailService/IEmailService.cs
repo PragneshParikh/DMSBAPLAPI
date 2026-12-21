@@ -16,6 +16,7 @@ namespace DMS_BAPL_Data.Services.EmailService
             string subject,
             string htmlMessage,
             EmailThreadReference? thread,
+            string? replyToAddress,
             CancellationToken cancellationToken);
         Task SendEmailAsync(
             IReadOnlyCollection<string> toEmails,

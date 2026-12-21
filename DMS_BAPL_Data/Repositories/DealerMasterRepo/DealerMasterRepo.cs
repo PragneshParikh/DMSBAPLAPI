@@ -210,6 +210,19 @@ namespace DMS_BAPL_Data.Repositories.DealerMasterRepository
             }
         }
 
+        public async Task<DealerMaster?> UpdateErpPartyCode(string dealerCode, string? erpPartyCode, string userId)
+        {
+            var dealer = await _context.DealerMasters
+                .FirstOrDefaultAsync(item => item.Dealercode == dealerCode);
+            if (dealer == null) return null;
+
+            dealer.ErpPartyCode = string.IsNullOrWhiteSpace(erpPartyCode) ? null : erpPartyCode.Trim();
+            dealer.UpdatedBy = userId;
+            dealer.UpdatedDate = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+            return dealer;
+        }
+
         // Update dealer
         // Update dealer
         public async Task<DealerMaster?> UpdateDealerAsync(int id, DealerMasterViewModel dealerDto, string userId)
@@ -286,7 +299,8 @@ namespace DMS_BAPL_Data.Repositories.DealerMasterRepository
                 {
                     Id = x.Id,
                     DealerCode = x.Dealercode,
-                    DealerName = x.Compname
+                    DealerName = x.Compname,
+                    ErpPartyCode = x.ErpPartyCode
                 })
                 .OrderBy(x => x.DealerName)
                 .ToListAsync();
@@ -462,6 +476,7 @@ namespace DMS_BAPL_Data.Repositories.DealerMasterRepository
                 CompgstinNo = item.CompgstinNo,
                 BrandName = item.BrandName,
                 Dealercode = item.Dealercode,
+                ErpPartyCode = item.ErpPartyCode,
                 Areaofficeid = item.Areaofficeid,
                 CinNo = item.CinNo,
                 VatNo = item.VatNo,

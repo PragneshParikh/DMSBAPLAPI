@@ -22,6 +22,7 @@ namespace DMS_BAPL_Data.Services.DealerMasterService
         Task<byte[]> DownloadDealerExcel();
         Task<List<DealerDropdownViewModel>> GetDealerDropdown(string? dealerCode);
         Task<DealerMaster> GetDealerByCode(string dealerCode);
+        Task<DealerMaster?> UpdateErpPartyCode(string dealerCode, string? erpPartyCode, string userId);
         Task<DealerMaster> EditTradeCertificate(string dealerCode, string tradeCertificate);
         Task<object> UpdateByDealerCode(string userId, DealerMasterViewModel dealerMasterViewModel);
         Task<PagedResponse<DealerMaster>> GetDealerByPaged(string? searchTerm, int pageIndex, int pageSize, string? dealerCode, string? status = null, string? city = null, string? state = null);
