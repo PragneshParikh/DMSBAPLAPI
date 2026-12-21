@@ -44,6 +44,8 @@ public partial class DealerMaster
 
     public string Dealercode { get; set; } = null!;
 
+    public string? ErpPartyCode { get; set; }
+
     public int Areaofficeid { get; set; }
 
     public string? CinNo { get; set; }

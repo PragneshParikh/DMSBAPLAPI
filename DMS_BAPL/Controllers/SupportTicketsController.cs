@@ -312,6 +312,36 @@ public sealed class SupportTicketsController(
         return ticket is null ? NotFound() : Ok(ticket);
     }
 
+    [HttpPut("{id:guid}")]
+    [ProducesResponseType(typeof(SupportTicketDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<SupportTicketDto>> UpdateDetails(
+        Guid id,
+        [FromBody] UpdateSupportTicketDetailsRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            var ticket = await supportTicketService.UpdateDetailsAsync(
+                id,
+                request,
+                caller.UserId,
+                caller.DisplayName,
+                caller.IsAdmin,
+                caller.IsEmployee,
+                caller.TicketDealerCode,
+                cancellationToken);
+            return ticket is null ? NotFound() : Ok(ticket);
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid ticket update", Detail = exception.Message });
+        }
+    }
+
     [HttpGet("unread-count")]
     [ProducesResponseType(typeof(SupportTicketUnreadCountDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -337,6 +367,7 @@ public sealed class SupportTicketsController(
         return Ok(await supportTicketService.GetNotificationsAsync(
             caller.UserId,
             caller.IsAdmin,
+            caller.IsEmployee,
             caller.TicketDealerCode,
             cancellationToken));
     }
@@ -377,7 +408,6 @@ public sealed class SupportTicketsController(
                 id,
                 caller.UserId,
                 caller.IsAdmin,
-                caller.IsEmployee,
                 supportQuestion,
                 caller.TicketDealerCode,
                 cancellationToken);
@@ -390,27 +420,63 @@ public sealed class SupportTicketsController(
     }
 
     [HttpPost("{id:guid}/activity")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(55L * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 55L * 1024 * 1024)]
     [ProducesResponseType(typeof(UpdateSupportTicketResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UpdateSupportTicketResponse>> AddActivity(
         Guid id,
-        [FromBody] CreateSupportTicketActivityRequest request,
+        [FromForm] string activityType,
+        [FromForm] string message,
+        [FromForm] List<string>? recipientUserIds,
+        [FromForm] List<IFormFile>? files,
         CancellationToken cancellationToken)
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
         try
         {
+            files ??= [];
+            recipientUserIds ??= [];
+            if (files.Count > 10)
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Too many attachments",
+                    Detail = "A reply can include at most 10 attachments."
+                });
+            var uploads = new List<SupportTicketUpload>(files.Count);
+            long totalBytes = 0;
+            foreach (var file in files)
+            {
+                if (file.Length > 25L * 1024 * 1024)
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Attachment too large",
+                        Detail = "Each attachment must be 25 MB or smaller."
+                    });
+                totalBytes += file.Length;
+                if (totalBytes > 50L * 1024 * 1024)
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Attachments too large",
+                        Detail = "The combined attachment size cannot exceed 50 MB."
+                    });
+                await using var memory = new MemoryStream((int)Math.Min(file.Length, int.MaxValue));
+                await file.CopyToAsync(memory, cancellationToken);
+                uploads.Add(new SupportTicketUpload(file.FileName, file.ContentType, memory.ToArray()));
+            }
+
             var result = await supportTicketService.AddActivityAsync(
                 id,
-                request.ActivityType,
-                request.Message,
-                request.RecipientUserIds,
+                activityType,
+                message,
+                recipientUserIds,
+                uploads,
                 caller.UserId,
                 caller.DisplayName,
                 caller.IsAdmin,
-                caller.IsEmployee,
                 caller.TicketDealerCode,
                 cancellationToken);
             return result is null ? NotFound() : Ok(result);

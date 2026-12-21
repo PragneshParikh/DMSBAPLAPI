@@ -35,7 +35,7 @@ public interface ISupportTicketRepository
     Task<IReadOnlyList<SupportTicketAssignableUser>> GetTicketHierarchyRecipientsAsync(
         SupportTicket ticket,
         string actorUserId,
-        bool zsmOnly,
+        bool includeAllLevels,
         CancellationToken cancellationToken);
     Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetTicketDealerOptionsAsync(
         string userId,
@@ -104,6 +104,11 @@ public interface ISupportTicketRepository
     Task UpdateAsync(
         SupportTicket ticket,
         IReadOnlyList<SupportTicketHistory> history,
+        CancellationToken cancellationToken);
+    Task AddActivityAsync(
+        SupportTicket ticket,
+        SupportTicketHistory history,
+        IReadOnlyList<SupportTicketAttachment> attachments,
         CancellationToken cancellationToken);
     Task UpdateEmailThreadAsync(SupportTicket ticket, CancellationToken cancellationToken);
     Task MarkReadAsync(Guid ticketId, string userId, CancellationToken cancellationToken);

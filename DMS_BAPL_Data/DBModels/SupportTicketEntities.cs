@@ -33,6 +33,7 @@ public sealed class SupportTicketAttachment
 {
     public Guid Id { get; set; }
     public Guid TicketId { get; set; }
+    public long? ActivityHistoryId { get; set; }
     public string OriginalFileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = string.Empty;
     public long SizeBytes { get; set; }

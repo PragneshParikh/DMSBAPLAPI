@@ -20,7 +20,6 @@ namespace DMS_BAPL_Api.Controllers
         public DealerMasterController(IDealerMasterService dealerMasterService)
         {
             _dealerMasterService = dealerMasterService;
-
         }
 
         /// <summary>
@@ -389,6 +388,36 @@ namespace DMS_BAPL_Api.Controllers
             {
                 throw;
             }
+        }
+
+        [HttpPut("{dealerCode}/erp-party-code")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        public async Task<IActionResult> UpdateErpPartyCode(
+            string dealerCode,
+            [FromBody] UpdateDealerErpPartyCodeRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(dealerCode))
+                return BadRequest(new { message = "Dealer code is required." });
+            if (request?.ErpPartyCode?.Length > 100)
+                return BadRequest(new { message = "ERP PartyCode must be 100 characters or fewer." });
+
+            var userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(StringConstants.UserUnauthorized);
+
+            var updated = await _dealerMasterService.UpdateErpPartyCode(
+                dealerCode.Trim(),
+                request?.ErpPartyCode,
+                userId);
+            if (updated == null)
+                return NotFound(new { message = StringConstants.DealerNotFound });
+
+            return Ok(new
+            {
+                success = true,
+                dealerCode = updated.Dealercode,
+                erpPartyCode = updated.ErpPartyCode
+            });
         }
 
         /// <summary>

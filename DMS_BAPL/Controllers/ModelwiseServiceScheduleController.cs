@@ -60,6 +60,31 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
 
+        [HttpDelete("{id:int}")]
+        [Authorize(Roles = "Admin,SuperAdmin")]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        public async Task<IActionResult> DeleteModelwiseServiceSchedule(int id)
+        {
+            if (id <= 0)
+                return BadRequest(new { message = "A valid schedule ID is required." });
+
+            try
+            {
+                var deleted = await _modelwiseServiceSchedule.DeleteModelwiseServiceScheduleAsync(id);
+                if (!deleted)
+                    return NotFound(new { message = "The service schedule record was not found." });
+
+                return NoContent();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to delete model-wise service schedule {ScheduleId}.", id);
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Could not delete the service schedule record." });
+            }
+        }
+
         // get list 
         [HttpGet("GetmodelwiseserviceSchedulelist")]
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]

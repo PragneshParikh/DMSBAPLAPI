@@ -6097,6 +6097,10 @@ public partial class BapldmsvadContext : DbContext
                 .HasMaxLength(100)
                 .IsUnicode(false)
                 .HasColumnName("dealercode");
+            entity.Property(e => e.ErpPartyCode)
+                .HasMaxLength(100)
+                .IsUnicode(false)
+                .HasColumnName("erp_party_code");
             entity.Property(e => e.Email)
                 .HasMaxLength(100)
                 .IsUnicode(false)

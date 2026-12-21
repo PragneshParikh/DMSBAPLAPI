@@ -411,6 +411,54 @@ namespace DMS_BAPL_Data.Services.ErpMasterSyncService
             return result;
         }
 
+        public async Task<List<ErpPartyCodeCandidate>> SearchPartyCodesAsync(
+            string dealerName,
+            string? mobile,
+            string? email,
+            CancellationToken ct)
+        {
+            var search = (dealerName ?? "").Trim();
+            if (search.Length < 2)
+                throw new InvalidOperationException("Enter at least two characters of the dealer name.");
+
+            var pattern = $"%{search}%";
+            var rows = await ErpRowsAsync(
+                @"SELECT TOP (25) CustomerCode, CustomerName, Mobile, Email
+                  FROM dbo.C_CustomerMaster
+                  WHERE CustomerName LIKE @pattern
+                     OR CustomerCode LIKE @pattern
+                     OR (@mobile IS NOT NULL AND Mobile = @mobile)
+                     OR (@email IS NOT NULL AND Email = @email)
+                  ORDER BY CASE
+                      WHEN @email IS NOT NULL AND UPPER(LTRIM(RTRIM(Email))) = UPPER(@email) THEN 0
+                      WHEN @mobile IS NOT NULL AND Mobile = @mobile THEN 1
+                      WHEN UPPER(LTRIM(RTRIM(CustomerName))) = UPPER(@exact) THEN 2
+                      ELSE 3
+                  END, CustomerName",
+                command =>
+                {
+                    command.Parameters.Add("@pattern", SqlDbType.NVarChar, 202).Value = pattern;
+                    command.Parameters.Add("@exact", SqlDbType.NVarChar, 200).Value = search;
+                    command.Parameters.Add("@mobile", SqlDbType.NVarChar, 50).Value =
+                        string.IsNullOrWhiteSpace(mobile) ? DBNull.Value : mobile.Trim();
+                    command.Parameters.Add("@email", SqlDbType.NVarChar, 100).Value =
+                        string.IsNullOrWhiteSpace(email) ? DBNull.Value : email.Trim();
+                },
+                ct);
+
+            RequireColumns(rows, "C_CustomerMaster", "CustomerCode", "CustomerName", "Mobile", "Email");
+            return rows
+                .Select(row => new ErpPartyCodeCandidate
+                {
+                    PartyCode = row.GetValueOrDefault("CustomerCode") ?? "",
+                    PartyName = row.GetValueOrDefault("CustomerName") ?? "",
+                    Mobile = row.GetValueOrDefault("Mobile"),
+                    Email = row.GetValueOrDefault("Email")
+                })
+                .Where(candidate => !string.IsNullOrWhiteSpace(candidate.PartyCode))
+                .ToList();
+        }
+
         // ===================================================================== locations: UAT list import
         private static int? AreaId(string? area) => Regex.Replace(area ?? "", @"\s", "").ToLowerInvariant() switch
         {

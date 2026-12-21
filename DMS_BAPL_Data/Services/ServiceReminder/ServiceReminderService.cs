@@ -304,6 +304,7 @@ public sealed class ServiceReminderService : IServiceReminderService
         ValidateQuery(query);
         var (dmsDealerSql, dmsDealerParams) = DealerFilter(dealerCode, "h.DealerCode", "dmsDealer");
         var (legacyDealerSql, legacyDealerParams) = DealerFilter(dealerCode, "r.DealerCode", "legacyDealer");
+        var (legacyDmsDealerSql, legacyDmsDealerParams) = DealerFilter(dealerCode, "source.DealerCode", "legacyDmsDealer");
         var cte = $"""
             WITH DmsReminders AS
             (
@@ -337,18 +338,48 @@ public sealed class ServiceReminderService : IServiceReminderService
                 INNER JOIN dbo.VehicleSaleBillDetails c ON c.VehicleSaleBillId = h.Id
                 LEFT JOIN dbo.DealerMaster dm ON dm.Dealercode = h.DealerCode
                 LEFT JOIN dbo.LedgerMaster lm ON lm.Id = h.LedgerId
-                INNER JOIN dbo.ItemMaster im ON im.Itemname = c.ModelName
-                INNER JOIN dbo.OemmodelMaster om ON om.ModelName = im.Oemmodelname
+                OUTER APPLY
+                (
+                    SELECT TOP (1) cd.ItemCode
+                    FROM dbo.ChassisDetails cd
+                    WHERE cd.ChassisNo = c.ChassisNo
+                    ORDER BY cd.Id DESC
+                ) chassisItem
+                INNER JOIN dbo.ItemMaster im
+                    ON im.Itemcode = COALESCE(NULLIF(LTRIM(RTRIM(c.ItemCode)), N''),
+                                               NULLIF(LTRIM(RTRIM(chassisItem.ItemCode)), N''))
+                    OR
+                    (
+                        NULLIF(LTRIM(RTRIM(c.ItemCode)), N'') IS NULL
+                        AND NULLIF(LTRIM(RTRIM(chassisItem.ItemCode)), N'') IS NULL
+                        AND im.Itemname = c.ModelName
+                    )
+                INNER JOIN dbo.OemmodelMaster om
+                    ON UPPER(LTRIM(RTRIM(om.ModelName))) = UPPER(LTRIM(RTRIM(im.Oemmodelname)))
                 CROSS APPLY
                 (
                     SELECT sch.*
                     FROM dbo.ModelwiseServiceSchedule sch
                     WHERE sch.OemmodelId = om.Id
-                      AND sch.EffectiveDate =
+                      AND
                       (
-                          SELECT MAX(latest.EffectiveDate)
-                          FROM dbo.ModelwiseServiceSchedule latest
-                          WHERE latest.OemmodelId = om.Id
+                          sch.EffectiveDate =
+                          (
+                              SELECT MAX(latest.EffectiveDate)
+                              FROM dbo.ModelwiseServiceSchedule latest
+                              WHERE latest.OemmodelId = om.Id
+                          )
+                          OR
+                          (
+                              sch.EffectiveDate IS NULL
+                              AND NOT EXISTS
+                              (
+                                  SELECT 1
+                                  FROM dbo.ModelwiseServiceSchedule dated
+                                  WHERE dated.OemmodelId = om.Id
+                                    AND dated.EffectiveDate IS NOT NULL
+                              )
+                          )
                       )
                       AND sch.Id =
                       (
@@ -356,7 +387,11 @@ public sealed class ServiceReminderService : IServiceReminderService
                           FROM dbo.ModelwiseServiceSchedule firstSequence
                           WHERE firstSequence.OemmodelId = sch.OemmodelId
                             AND firstSequence.Seqno = sch.Seqno
-                            AND firstSequence.EffectiveDate = sch.EffectiveDate
+                            AND
+                            (
+                                firstSequence.EffectiveDate = sch.EffectiveDate
+                                OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
+                            )
                       )
                 ) sch
                 OUTER APPLY
@@ -412,6 +447,141 @@ public sealed class ServiceReminderService : IServiceReminderService
                   AND c.ChassisNo IS NOT NULL
                   AND (@chassisNo IS NULL OR c.ChassisNo = @chassisNo)
                   {dmsDealerSql}
+            ),
+            LegacyDmsReminders AS
+            (
+                SELECT
+                    sale.DealerCode,
+                    COALESCE(sale.DealerName, sale.DealerCode) AS DealerName,
+                    CAST(NULL AS nvarchar(100)) AS Zone,
+                    sale.State,
+                    sale.City,
+                    sale.ChassisNo,
+                    sale.InvoiceDate,
+                    sale.SoldTo AS CustomerName,
+                    sale.CusMob AS MobileNo,
+                    sale.PartyEmail AS Email,
+                    COALESCE(NULLIF(sale.Address1, N''), sale.Address2) AS Address,
+                    sh.ServiceHeadName AS ServiceHead,
+                    st.ServiceTypeName AS ServiceType,
+                    sch.Seqno AS Sequence,
+                    CAST(DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) AS date) AS DueDate,
+                    CASE WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0)
+                         THEN completed.LastJobDate ELSE CAST(NULL AS date) END AS ServiceDate,
+                    CASE
+                        WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0) THEN N'Availed'
+                        WHEN DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < CAST(GETDATE() AS date) THEN N'Lapsed'
+                        ELSE N'Upcoming'
+                    END AS Status,
+                    sale.DealerName AS ServicingDealer,
+                    CAST(completed.MaxVehicleKms AS decimal(18, 2)) AS OdoReading,
+                    completed.LastJobDate AS LastDmsServiceDate
+                FROM
+                (
+                    SELECT source.*,
+                           ROW_NUMBER() OVER
+                           (
+                               PARTITION BY UPPER(LTRIM(RTRIM(source.ChassisNo)))
+                               ORDER BY source.InvoiceDate DESC, source.Id DESC
+                           ) AS SaleRow
+                    FROM dbo.DMS_VehicleSales source
+                    WHERE source.ChassisNo IS NOT NULL
+                      AND source.InvoiceDate IS NOT NULL
+                      AND (@chassisNo IS NULL OR source.ChassisNo = @chassisNo)
+                      {legacyDmsDealerSql}
+                ) sale
+                INNER JOIN dbo.OemmodelMaster om
+                    ON UPPER(LTRIM(RTRIM(om.ModelName))) = UPPER(LTRIM(RTRIM(sale.OEMModel)))
+                CROSS APPLY
+                (
+                    SELECT sch.*
+                    FROM dbo.ModelwiseServiceSchedule sch
+                    WHERE sch.OemmodelId = om.Id
+                      AND
+                      (
+                          sch.EffectiveDate =
+                          (
+                              SELECT MAX(latest.EffectiveDate)
+                              FROM dbo.ModelwiseServiceSchedule latest
+                              WHERE latest.OemmodelId = om.Id
+                          )
+                          OR
+                          (
+                              sch.EffectiveDate IS NULL
+                              AND NOT EXISTS
+                              (
+                                  SELECT 1
+                                  FROM dbo.ModelwiseServiceSchedule dated
+                                  WHERE dated.OemmodelId = om.Id
+                                    AND dated.EffectiveDate IS NOT NULL
+                              )
+                          )
+                      )
+                      AND sch.Id =
+                      (
+                          SELECT MIN(firstSequence.Id)
+                          FROM dbo.ModelwiseServiceSchedule firstSequence
+                          WHERE firstSequence.OemmodelId = sch.OemmodelId
+                            AND firstSequence.Seqno = sch.Seqno
+                            AND
+                            (
+                                firstSequence.EffectiveDate = sch.EffectiveDate
+                                OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
+                            )
+                      )
+                ) sch
+                OUTER APPLY
+                (
+                    SELECT COALESCE(MAX(r.Sequence), 0) AS LegacyCompletedCount
+                    FROM {Table} r
+                    WHERE UPPER(LTRIM(RTRIM(r.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
+                      AND r.DealerCode = sale.DealerCode
+                      AND r.Status = N'Availed'
+                      AND r.ServiceDate IS NOT NULL
+                ) legacyCounts
+                CROSS APPLY
+                (
+                    SELECT
+                        CASE WHEN legacyCounts.LegacyCompletedCount > completed.CountFromDms
+                             THEN legacyCounts.LegacyCompletedCount ELSE completed.CountFromDms END AS CompletedCount,
+                        completed.LastJobDate,
+                        completed.MaxVehicleKms
+                    FROM
+                    (
+                        SELECT
+                            COUNT(*) AS CountFromDms,
+                            CAST(MAX(jh.JobinDate) AS date) AS LastJobDate,
+                            MAX(jh.Vehiclekms) AS MaxVehicleKms
+                        FROM dbo.JobCardHeader jh
+                        INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
+                        WHERE UPPER(LTRIM(RTRIM(jc.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
+                          AND jh.Jobtype <> 1
+                          AND ISNULL(jh.IsDelete, 0) = 0
+                    ) completed
+                ) completed
+                LEFT JOIN dbo.ServiceHead sh ON sh.Id = sch.ServiceHead
+                LEFT JOIN dbo.ServiceType st ON st.Id = sch.ServiceType
+                WHERE sale.SaleRow = 1
+                  AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @cutoverDate
+                  AND NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM dbo.VehicleSaleBillHeader h
+                      INNER JOIN dbo.VehicleSaleBillDetails d ON d.VehicleSaleBillId = h.Id
+                      WHERE h.IsDeleted = 0
+                        AND h.Status = N'Invoiced'
+                        AND UPPER(LTRIM(RTRIM(d.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
+                  )
+                  AND NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM {Table} imported
+                      WHERE UPPER(LTRIM(RTRIM(imported.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
+                        AND imported.DealerCode = sale.DealerCode
+                        AND imported.Sequence = sch.Seqno
+                        AND imported.DueDate >= @cutoverDate
+                        AND imported.Status <> N'Availed'
+                  )
             ),
             LegacyReminders AS
             (
@@ -472,6 +642,11 @@ public sealed class ServiceReminderService : IServiceReminderService
                 SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
                        MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
                        Status, ServicingDealer, OdoReading, LastDmsServiceDate
+                FROM LegacyDmsReminders
+                UNION ALL
+                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
+                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
+                       Status, ServicingDealer, OdoReading, LastDmsServiceDate
                 FROM LegacyReminders
             )
             """;
@@ -488,6 +663,7 @@ public sealed class ServiceReminderService : IServiceReminderService
             AddNullableChassisParameter(count, query);
             count.Parameters.AddRange(Clone(dmsDealerParams));
             count.Parameters.AddRange(Clone(legacyDealerParams));
+            count.Parameters.AddRange(Clone(legacyDmsDealerParams));
             total = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
         }
 
@@ -507,6 +683,7 @@ public sealed class ServiceReminderService : IServiceReminderService
             AddNullableChassisParameter(command, query);
             command.Parameters.AddRange(Clone(dmsDealerParams));
             command.Parameters.AddRange(Clone(legacyDealerParams));
+            command.Parameters.AddRange(Clone(legacyDmsDealerParams));
             command.Parameters.Add("@offset", SqlDbType.Int).Value = offset;
             command.Parameters.Add("@pageSize", SqlDbType.Int).Value = query.PageSize;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -85,6 +85,18 @@ namespace DMS_BAPL_Data.Repositories.ModelWiseServieScheduleRepo
             await _context.SaveChangesAsync();
             return 1; // You can return a more meaningful value if needed
         }
+
+        public async Task<bool> DeleteModelwiseServiceScheduleAsync(int id)
+        {
+            var schedule = await _context.ModelwiseServiceSchedules
+                .FirstOrDefaultAsync(item => item.Id == id);
+            if (schedule == null) return false;
+
+            _context.ModelwiseServiceSchedules.Remove(schedule);
+            await _context.SaveChangesAsync();
+            return true;
+        }
+
         public async Task<List<ServiceSchedulelistVM>> GetModelwiseservicescheduleListAsync(int? oemModelId, DateTime? effectiveDate)
         {
             var query = from s in _context.ModelwiseServiceSchedules

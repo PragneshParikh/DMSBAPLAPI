@@ -11,6 +11,7 @@ namespace DMS_BAPL_Data.Repositories.ModelWiseServieScheduleRepo
     {
         Task<List<ServiceHeadViewModel>> GetServiceHeadViews();
         Task<int> SavemodelwiseserviceScheduleAsync(List<ServiceScheduleVM> serviceScheduleVM);
+        Task<bool> DeleteModelwiseServiceScheduleAsync(int id);
         Task<List<ServiceSchedulelistVM>> GetModelwiseservicescheduleListAsync(int? oemModelId, DateTime? effectiveDate);
         Task<List<ServiceScheduleVM>> GetByModelwiseservicescheduleAsync(int oemModelId);
 

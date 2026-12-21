@@ -37,4 +37,12 @@ namespace DMS_BAPL_Data.Services.ErpMasterSyncService
         public List<ErpSyncItem> Items { get; set; } = new();
         public List<string> Notes { get; set; } = new();
     }
+
+    public class ErpPartyCodeCandidate
+    {
+        public string PartyCode { get; set; } = "";
+        public string PartyName { get; set; } = "";
+        public string? Mobile { get; set; }
+        public string? Email { get; set; }
+    }
 }

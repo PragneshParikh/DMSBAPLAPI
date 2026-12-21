@@ -4,7 +4,7 @@ public static class SupportTicketCatalog
 {
     public static readonly string[] Priorities = ["High", "Medium", "Low"];
     public static readonly string[] Statuses =
-        ["Open", "Assigned", "In Progress", "Rejected", "Completed", "Closed", "Reopened", "New", "Accepted"];
+        ["Open", "Assigned", "In Progress", "Rejected", "Resolved", "Closed", "Reopened", "New", "Accepted"];
     public static readonly string[] Teams = ["DMS", "SALES", "SERVICES"];
 
     public static bool IsValidTeam(string? teamName) =>
@@ -60,7 +60,8 @@ public static class SupportTicketCatalog
         Priorities.Contains(priority, StringComparer.OrdinalIgnoreCase);
 
     public static bool IsValidStatus(string? status) =>
-        Statuses.Contains(status, StringComparer.OrdinalIgnoreCase);
+        Statuses.Contains(status, StringComparer.OrdinalIgnoreCase) ||
+        string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase);
 
     public static string CanonicalPriority(string priority) =>
         Priorities.First(value => value.Equals(priority, StringComparison.OrdinalIgnoreCase));
@@ -69,7 +70,9 @@ public static class SupportTicketCatalog
         Teams.First(value => value.Equals(teamName, StringComparison.OrdinalIgnoreCase));
 
     public static string CanonicalStatus(string status) =>
-        Statuses.First(value => value.Equals(status, StringComparison.OrdinalIgnoreCase));
+        string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase)
+            ? "Completed"
+            : Statuses.First(value => value.Equals(status, StringComparison.OrdinalIgnoreCase));
 
     private static string NormalizeDesignation(string designation) =>
         CanonicalHierarchyDesignation(
