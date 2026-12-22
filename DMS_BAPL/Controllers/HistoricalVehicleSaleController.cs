@@ -68,7 +68,55 @@ namespace DMS_BAPL_Api.Controllers
         }
 
         /// <summary>WHERE from the filters. Dealer codes come from the token scope, never straight from the request.</summary>
-        private (string Where, List<SqlParameter> Ps)? BuildFilter(DateTime? fromDate, DateTime? toDate, string? dealerCode, string? search)
+        //private (string Where, List<SqlParameter> Ps)? BuildFilter(DateTime? fromDate, DateTime? toDate, string? dealerCode, string? search)
+        //{
+        //    var requested = (dealerCode ?? "").Trim();
+        //    if (requested.Equals("undefined", StringComparison.OrdinalIgnoreCase) || requested.Equals("null", StringComparison.OrdinalIgnoreCase))
+        //        requested = "";
+
+        //    var isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
+        //    var scoped = GetUserInfoFromToken.ScopeDealerCode(HttpContext, requested);
+        //    var codes = GetUserInfoFromToken.SplitCodes(scoped);
+        //    if (!isAdmin && codes.Count == 0) return null;   // not admin and no dealer in the token
+
+        //    var where = new List<string>();
+        //    var ps = new List<SqlParameter>();
+        //    if (fromDate.HasValue)
+        //    {
+        //        where.Add("[InvoiceDate] >= @from");
+        //        ps.Add(new SqlParameter("@from", SqlDbType.Date) { Value = fromDate.Value.Date });
+        //    }
+        //    if (toDate.HasValue)
+        //    {
+        //        where.Add("[InvoiceDate] < @toExcl");
+        //        ps.Add(new SqlParameter("@toExcl", SqlDbType.Date) { Value = toDate.Value.Date.AddDays(1) });
+        //    }
+        //    if (codes.Count > 0)
+        //    {
+        //        var names = new List<string>();
+        //        for (var i = 0; i < codes.Count; i++)
+        //        {
+        //            names.Add($"@d{i}");
+        //            ps.Add(new SqlParameter($"@d{i}", SqlDbType.NVarChar, 50) { Value = codes[i] });
+        //        }
+        //        where.Add($"[DealerCode] IN ({string.Join(", ", names)})");
+        //    }
+        //    var q = (search ?? "").Trim();
+        //    if (q.Length > 0)
+        //    {
+        //        where.Add("([InvoiceNo] LIKE @q OR [ChassisNo] LIKE @q OR [MotorNo] LIKE @q OR [SoldTo] LIKE @q OR CAST([CusMob] AS NVARCHAR(30)) LIKE @q)");
+        //        ps.Add(new SqlParameter("@q", SqlDbType.NVarChar, 120) { Value = $"%{q}%" });
+        //    }
+        //    return (where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where), ps);
+        //}
+
+
+        private (string Where, List<SqlParameter> Ps)? BuildFilter(
+    DateTime? fromDate,
+    DateTime? toDate,
+    string? dealerCode,
+    string? search,
+    bool requireLatest = false)
         {
             var requested = (dealerCode ?? "").Trim();
             if (requested.Equals("undefined", StringComparison.OrdinalIgnoreCase) || requested.Equals("null", StringComparison.OrdinalIgnoreCase))
@@ -77,10 +125,14 @@ namespace DMS_BAPL_Api.Controllers
             var isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
             var scoped = GetUserInfoFromToken.ScopeDealerCode(HttpContext, requested);
             var codes = GetUserInfoFromToken.SplitCodes(scoped);
-            if (!isAdmin && codes.Count == 0) return null;   // not admin and no dealer in the token
+            if (!isAdmin && codes.Count == 0) return null;
 
             var where = new List<string>();
             var ps = new List<SqlParameter>();
+
+            if (requireLatest)
+                where.Add("[rn] = 1");
+
             if (fromDate.HasValue)
             {
                 where.Add("[InvoiceDate] >= @from");
@@ -107,6 +159,7 @@ namespace DMS_BAPL_Api.Controllers
                 where.Add("([InvoiceNo] LIKE @q OR [ChassisNo] LIKE @q OR [MotorNo] LIKE @q OR [SoldTo] LIKE @q OR CAST([CusMob] AS NVARCHAR(30)) LIKE @q)");
                 ps.Add(new SqlParameter("@q", SqlDbType.NVarChar, 120) { Value = $"%{q}%" });
             }
+
             return (where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where), ps);
         }
 
@@ -124,17 +177,57 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var f = BuildFilter(fromDate, toDate, dealerCode, search);
+                //var f = BuildFilter(fromDate, toDate, dealerCode, search);
+                //if (f == null) return StatusCode(StatusCodes.Status403Forbidden, new { message = "Dealer code is required." });
+                //var (where, ps) = f.Value;
+                //pageIndex = Math.Max(1, pageIndex);
+                //pageSize = Math.Clamp(pageSize, 10, 500);
+
+                //await using var con = NewConnection();
+                //await con.OpenAsync(ct);
+
+                //long total = 0; decimal netTotal = 0;
+                //await using (var cnt = new SqlCommand($"SELECT COUNT_BIG(*), ISNULL(SUM(CAST([NetAmount] AS DECIMAL(18,2))), 0) FROM {Table} {where};", con) { CommandTimeout = 120 })
+                //{
+                //    cnt.Parameters.AddRange(Clone(ps));
+                //    await using var rd = await cnt.ExecuteReaderAsync(ct);
+                //    if (await rd.ReadAsync(ct)) { total = rd.GetInt64(0); netTotal = rd.GetDecimal(1); }
+                //}
+
+                //var rows = new List<Dictionary<string, object?>>();
+                //var sql = $"SELECT {string.Join(", ", GridColumns.Select(Col))} FROM {Table} {where} " +
+                //          $"ORDER BY {OrderBy(sortBy, sortDir)} OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;";
+                //await using (var cmd = new SqlCommand(sql, con) { CommandTimeout = 120 })
+                //{
+                //    cmd.Parameters.AddRange(Clone(ps));
+                //    cmd.Parameters.Add(new SqlParameter("@skip", SqlDbType.Int) { Value = (pageIndex - 1) * pageSize });
+                //    cmd.Parameters.Add(new SqlParameter("@take", SqlDbType.Int) { Value = pageSize });
+                //    await using var rd = await cmd.ExecuteReaderAsync(ct);
+                //    while (await rd.ReadAsync(ct))
+                //    {
+                //        var row = new Dictionary<string, object?>();
+                //        for (var i = 0; i < rd.FieldCount; i++) row[rd.GetName(i)] = Json(rd.GetValue(i));
+                //        rows.Add(row);
+                //    }
+                //}
+
+                var f = BuildFilter(fromDate, toDate, dealerCode, search, requireLatest: true);
                 if (f == null) return StatusCode(StatusCodes.Status403Forbidden, new { message = "Dealer code is required." });
                 var (where, ps) = f.Value;
                 pageIndex = Math.Max(1, pageIndex);
                 pageSize = Math.Clamp(pageSize, 10, 500);
 
+                var cteColumns = GridColumns
+                    .Union(new[] { "InvoiceDate", "DealerCode", "InvoiceNo", "ChassisNo", "MotorNo", "SoldTo", "CusMob", "UpdatedAt", "NetAmount" }, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var cte = BuildRankedCte(cteColumns);
+
                 await using var con = NewConnection();
                 await con.OpenAsync(ct);
 
                 long total = 0; decimal netTotal = 0;
-                await using (var cnt = new SqlCommand($"SELECT COUNT_BIG(*), ISNULL(SUM(CAST([NetAmount] AS DECIMAL(18,2))), 0) FROM {Table} {where};", con) { CommandTimeout = 120 })
+                var cntSql = $"{cte} SELECT COUNT_BIG(*), ISNULL(SUM(CAST([NetAmount] AS DECIMAL(18,2))), 0) FROM Ranked {where};";
+                await using (var cnt = new SqlCommand(cntSql, con) { CommandTimeout = 120 })
                 {
                     cnt.Parameters.AddRange(Clone(ps));
                     await using var rd = await cnt.ExecuteReaderAsync(ct);
@@ -142,7 +235,7 @@ namespace DMS_BAPL_Api.Controllers
                 }
 
                 var rows = new List<Dictionary<string, object?>>();
-                var sql = $"SELECT {string.Join(", ", GridColumns.Select(Col))} FROM {Table} {where} " +
+                var sql = $"{cte} SELECT {string.Join(", ", GridColumns.Select(Col))} FROM Ranked {where} " +
                           $"ORDER BY {OrderBy(sortBy, sortDir)} OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;";
                 await using (var cmd = new SqlCommand(sql, con) { CommandTimeout = 120 })
                 {
@@ -208,14 +301,43 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var f = BuildFilter(fromDate, toDate, dealerCode, search);
+                //var f = BuildFilter(fromDate, toDate, dealerCode, search);
+                //if (f == null) return StatusCode(StatusCodes.Status403Forbidden, new { message = "Dealer code is required." });
+                //var (where, ps) = f.Value;
+
+                //await using var con = NewConnection();
+                //await con.OpenAsync(ct);
+                //long count;
+                //await using (var cnt = new SqlCommand($"SELECT COUNT_BIG(*) FROM {Table} {where};", con) { CommandTimeout = 120 })
+                //{
+                //    cnt.Parameters.AddRange(Clone(ps));
+                //    count = (long)(await cnt.ExecuteScalarAsync(ct) ?? 0L);
+                //}
+                //if (count == 0) return BadRequest(new { message = "No records for this filter." });
+                //if (count > MaxExportRows)
+                //    return BadRequest(new { message = $"{count:N0} records match - the Excel export allows up to {MaxExportRows:N0}. Choose a dealer or a shorter date range." });
+
+                //var path = Path.Combine(Path.GetTempPath(), $"hvs_{Guid.NewGuid():N}.xlsx");
+                //await using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+                //await using (var cmd = new SqlCommand($"SELECT {string.Join(", ", AllColumns.Select(Col))} FROM {Table} {where} ORDER BY {OrderBy(sortBy, sortDir)};", con) { CommandTimeout = 600 })
+                //{
+                //    cmd.Parameters.AddRange(Clone(ps));
+                //    await using var rd = await cmd.ExecuteReaderAsync(ct);
+                //    await WriteXlsxAsync(rd, file, "Vehicle Sales", ct);
+                //}
+
+                var f = BuildFilter(fromDate, toDate, dealerCode, search, requireLatest: true);
                 if (f == null) return StatusCode(StatusCodes.Status403Forbidden, new { message = "Dealer code is required." });
                 var (where, ps) = f.Value;
 
+                var cte = BuildRankedCte(AllColumns);
+
                 await using var con = NewConnection();
                 await con.OpenAsync(ct);
+
                 long count;
-                await using (var cnt = new SqlCommand($"SELECT COUNT_BIG(*) FROM {Table} {where};", con) { CommandTimeout = 120 })
+                var cntSql = $"{cte} SELECT COUNT_BIG(*) FROM Ranked {where};";
+                await using (var cnt = new SqlCommand(cntSql, con) { CommandTimeout = 120 })
                 {
                     cnt.Parameters.AddRange(Clone(ps));
                     count = (long)(await cnt.ExecuteScalarAsync(ct) ?? 0L);
@@ -226,7 +348,7 @@ namespace DMS_BAPL_Api.Controllers
 
                 var path = Path.Combine(Path.GetTempPath(), $"hvs_{Guid.NewGuid():N}.xlsx");
                 await using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
-                await using (var cmd = new SqlCommand($"SELECT {string.Join(", ", AllColumns.Select(Col))} FROM {Table} {where} ORDER BY {OrderBy(sortBy, sortDir)};", con) { CommandTimeout = 600 })
+                await using (var cmd = new SqlCommand($"{cte} SELECT {string.Join(", ", AllColumns.Select(Col))} FROM Ranked {where} ORDER BY {OrderBy(sortBy, sortDir)};", con) { CommandTimeout = 600 })
                 {
                     cmd.Parameters.AddRange(Clone(ps));
                     await using var rd = await cmd.ExecuteReaderAsync(ct);
@@ -344,6 +466,24 @@ namespace DMS_BAPL_Api.Controllers
             var sb = new StringBuilder(s.Length);
             foreach (var c in s) if (c == '\t' || c == '\n' || c == '\r' || c >= ' ') sb.Append(c);
             return sb.ToString();
+        }
+
+        private static string BuildRankedCte(IEnumerable<string> columns)
+        {
+            var cols = string.Join(", ", columns.Select(Col));
+            return $@"
+                WITH Ranked AS (
+                    SELECT {cols},
+                           ROW_NUMBER() OVER (
+                               PARTITION BY CASE
+                                   WHEN [ChassisNo] IS NULL OR LTRIM(RTRIM([ChassisNo])) = ''
+                                       THEN CONCAT('__ID__', CAST([Id] AS NVARCHAR(30)))
+                                   ELSE UPPER(LTRIM(RTRIM([ChassisNo])))
+                               END
+                               ORDER BY [InvoiceDate] DESC, [UpdatedAt] DESC, [Id] DESC
+                           ) AS [rn]
+                    FROM {Table}
+                )";
         }
     }
 }
