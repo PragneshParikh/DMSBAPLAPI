@@ -111,12 +111,7 @@ namespace DMS_BAPL_Api.Controllers
         //}
 
 
-        private (string Where, List<SqlParameter> Ps)? BuildFilter(
-    DateTime? fromDate,
-    DateTime? toDate,
-    string? dealerCode,
-    string? search,
-    bool requireLatest = false)
+        private (string Where, List<SqlParameter> Ps)? BuildFilter( DateTime? fromDate, DateTime? toDate, string? dealerCode,string? search, bool requireLatest = false)
         {
             var requested = (dealerCode ?? "").Trim();
             if (requested.Equals("undefined", StringComparison.OrdinalIgnoreCase) || requested.Equals("null", StringComparison.OrdinalIgnoreCase))
@@ -129,6 +124,8 @@ namespace DMS_BAPL_Api.Controllers
 
             var where = new List<string>();
             var ps = new List<SqlParameter>();
+
+            where.Add("ISNULL([IsDeleted], 0) = 0");
 
             if (requireLatest)
                 where.Add("[rn] = 1");
@@ -218,8 +215,8 @@ namespace DMS_BAPL_Api.Controllers
                 pageSize = Math.Clamp(pageSize, 10, 500);
 
                 var cteColumns = GridColumns
-                    .Union(new[] { "InvoiceDate", "DealerCode", "InvoiceNo", "ChassisNo", "MotorNo", "SoldTo", "CusMob", "UpdatedAt", "NetAmount" }, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+                 .Union(new[] { "InvoiceDate", "DealerCode", "InvoiceNo", "ChassisNo", "MotorNo", "SoldTo", "CusMob", "UpdatedAt", "NetAmount", "IsDeleted" }, StringComparer.OrdinalIgnoreCase)
+                 .ToArray();
                 var cte = BuildRankedCte(cteColumns);
 
                 await using var con = NewConnection();
@@ -268,7 +265,8 @@ namespace DMS_BAPL_Api.Controllers
             {
                 await using var con = NewConnection();
                 await con.OpenAsync(ct);
-                await using var cmd = new SqlCommand($"SELECT {string.Join(", ", AllColumns.Select(Col))} FROM {Table} WHERE [Id] = @id;", con) { CommandTimeout = 60 };
+                // await using var cmd = new SqlCommand($"SELECT {string.Join(", ", AllColumns.Select(Col))} FROM {Table} WHERE [Id] = @id;", con) { CommandTimeout = 60 };
+                await using var cmd = new SqlCommand($"SELECT {string.Join(", ", AllColumns.Select(Col))} FROM {Table} WHERE [Id] = @id AND ISNULL([IsDeleted], 0) = 0;", con) { CommandTimeout = 60 };
                 cmd.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = id });
                 await using var rd = await cmd.ExecuteReaderAsync(ct);
                 if (!await rd.ReadAsync(ct)) return NotFound(new { message = "Sale not found." });
@@ -485,5 +483,170 @@ namespace DMS_BAPL_Api.Controllers
                     FROM {Table}
                 )";
         }
+
+
+
+        [HttpPost("sync")]
+        public async Task<IActionResult> Sync([FromBody] VehicleSaleSyncRequest req, CancellationToken ct = default)
+        {
+            var syncAction = (req.Action ?? string.Empty).Trim().ToUpperInvariant();
+            var dealerCode = (req.DealerCode ?? string.Empty).Trim();
+            var invoiceNo = (req.InvoiceNo ?? string.Empty).Trim();
+
+            if (syncAction != "INSERT" && syncAction != "UPDATE" && syncAction != "DELETE")
+                return BadRequest(new { message = "Action must be INSERT, UPDATE, or DELETE." });
+
+            if (string.IsNullOrWhiteSpace(dealerCode) || string.IsNullOrWhiteSpace(invoiceNo))
+                return BadRequest(new { message = "DealerCode and InvoiceNo are required." });
+
+            try
+            {
+                await using var con = NewConnection();
+                await con.OpenAsync(ct);
+
+                // 1) DELETE -> Soft delete only (IsDeleted = 1, DeletedOn = now)
+                if (syncAction == "DELETE")
+                {
+                    const string delSql = $@"
+                UPDATE {Table}
+                SET [IsDeleted] = 1,
+                    [DeletedOn] = SYSUTCDATETIME(),
+                    [UpdatedAt] = SYSUTCDATETIME()
+                WHERE [DealerCode] = @DealerCode
+                  AND [InvoiceNo]  = @InvoiceNo
+                  AND (@ChassisNo IS NULL OR @ChassisNo = '' OR [ChassisNo] = @ChassisNo);";
+
+                    await using var cmd = new SqlCommand(delSql, con) { CommandTimeout = 60 };
+                    cmd.Parameters.Add(new SqlParameter("@DealerCode", SqlDbType.NVarChar, 50) { Value = dealerCode });
+                    cmd.Parameters.Add(new SqlParameter("@InvoiceNo", SqlDbType.NVarChar, 50) { Value = invoiceNo });
+                    cmd.Parameters.Add(new SqlParameter("@ChassisNo", SqlDbType.NVarChar, 100) { Value = (object?)req.ChassisNo?.Trim() ?? DBNull.Value });
+
+                    var affected = await cmd.ExecuteNonQueryAsync(ct);
+                    if (affected == 0)
+                        return NotFound(new { action = syncAction, dealerCode, invoiceNo, message = "Record not found to mark as deleted." });
+
+                    return Ok(new { action = syncAction, dealerCode, invoiceNo, isDeleted = true, affectedRows = affected });
+                }
+
+                // Check existing record by (DealerCode, InvoiceNo)
+                long? existingId = null;
+                const string findSql = $@"
+            SELECT TOP 1 [Id]
+            FROM {Table}
+            WHERE [DealerCode] = @DealerCode
+              AND [InvoiceNo]  = @InvoiceNo
+            ORDER BY [Id] DESC;";
+
+                await using (var findCmd = new SqlCommand(findSql, con) { CommandTimeout = 60 })
+                {
+                    findCmd.Parameters.Add(new SqlParameter("@DealerCode", SqlDbType.NVarChar, 50) { Value = dealerCode });
+                    findCmd.Parameters.Add(new SqlParameter("@InvoiceNo", SqlDbType.NVarChar, 50) { Value = invoiceNo });
+                    var obj = await findCmd.ExecuteScalarAsync(ct);
+                    if (obj != null && obj != DBNull.Value) existingId = Convert.ToInt64(obj);
+                }
+
+                // 2) INSERT -> Only if not already existing
+                //if (syncAction == "INSERT")
+
+                if (syncAction == "INSERT")
+                {
+                    if (!req.InvoiceDate.HasValue)
+                        return BadRequest(new { action = syncAction, dealerCode, invoiceNo, message = "InvoiceDate is required for INSERT." });
+                    if (existingId.HasValue)
+                        return Conflict(new { action = syncAction, dealerCode, invoiceNo, id = existingId.Value, message = "Invoice already exists. Use UPDATE." });
+
+                    const string insSql = $@"
+                INSERT INTO {Table}
+                (
+                    [DealerCode], [DealerName], [InvoiceNo], [InvoiceDate], [Location], [LocCode],
+                    [SoldTo], [CusMob], [ChassisNo], [MotorNo], [ItemModel], [OEMModel],
+                    [ColorCode], [SaleType], [FinancedBy], [NetAmount], [Remarks],
+                    [IsDeleted], [DeletedOn], [CreatedAt], [UpdatedAt]
+                )
+                OUTPUT INSERTED.[Id]
+                VALUES
+                (
+                    @DealerCode, @DealerName, @InvoiceNo, @InvoiceDate, @Location, @LocCode,
+                    @SoldTo, @CusMob, @ChassisNo, @MotorNo, @ItemModel, @OEMModel,
+                    @ColorCode, @SaleType, @FinancedBy, @NetAmount, @Remarks,
+                    0, NULL, SYSUTCDATETIME(), SYSUTCDATETIME()
+                );";
+
+                    await using var insCmd = new SqlCommand(insSql, con) { CommandTimeout = 60 };
+                    AddSyncParams(insCmd, req, dealerCode, invoiceNo);
+                    var newId = Convert.ToInt64(await insCmd.ExecuteScalarAsync(ct));
+
+                    return Ok(new { action = syncAction, id = newId, dealerCode, invoiceNo, isDeleted = false });
+                }
+
+                // 3) UPDATE -> Update existing record (and restore IsDeleted = 0 if re-activated)
+                if (!existingId.HasValue)
+                    return NotFound(new { action = syncAction, dealerCode, invoiceNo, message = "Invoice not found. Use INSERT." });
+
+                const string updSql = $@"
+            UPDATE {Table}
+            SET [DealerName] = COALESCE(@DealerName, [DealerName]),
+                [InvoiceDate] = COALESCE(@InvoiceDate, [InvoiceDate]),
+                [Location] = COALESCE(@Location, [Location]),
+                [LocCode] = COALESCE(@LocCode, [LocCode]),
+                [SoldTo] = COALESCE(@SoldTo, [SoldTo]),
+                [CusMob] = COALESCE(@CusMob, [CusMob]),
+                [ChassisNo] = COALESCE(@ChassisNo, [ChassisNo]),
+                [MotorNo] = COALESCE(@MotorNo, [MotorNo]),
+                [ItemModel] = COALESCE(@ItemModel, [ItemModel]),
+                [OEMModel] = COALESCE(@OEMModel, [OEMModel]),
+                [ColorCode] = COALESCE(@ColorCode, [ColorCode]),
+                [SaleType] = COALESCE(@SaleType, [SaleType]),
+                [FinancedBy] = COALESCE(@FinancedBy, [FinancedBy]),
+                [NetAmount] = COALESCE(@NetAmount, [NetAmount]),
+                [Remarks] = COALESCE(@Remarks, [Remarks]),
+                [IsDeleted] = 0,
+                [DeletedOn] = NULL,
+                [UpdatedAt] = SYSUTCDATETIME()
+            WHERE [Id] = @Id;";
+
+                await using var updCmd = new SqlCommand(updSql, con) { CommandTimeout = 60 };
+                AddSyncParams(updCmd, req, dealerCode, invoiceNo);
+                updCmd.Parameters.Add(new SqlParameter("@Id", SqlDbType.BigInt) { Value = existingId.Value });
+                var rows = await updCmd.ExecuteNonQueryAsync(ct);
+
+                return Ok(new { action = syncAction, id = existingId.Value, dealerCode, invoiceNo, isDeleted = false, affectedRows = rows });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Historical vehicle sale sync failed");
+                return StatusCode(500, new { message = ex.GetBaseException().Message });
+            }
+        }
+
+        private static void AddSyncParams(SqlCommand cmd, VehicleSaleSyncRequest req, string dealerCode, string invoiceNo)
+        {
+            cmd.Parameters.Add(new SqlParameter("@DealerCode", SqlDbType.NVarChar, 50) { Value = dealerCode });
+            cmd.Parameters.Add(new SqlParameter("@DealerName", SqlDbType.NVarChar, 200) { Value = (object?)req.DealerName?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@InvoiceNo", SqlDbType.NVarChar, 50) { Value = invoiceNo });
+            cmd.Parameters.Add(new SqlParameter("@InvoiceDate", SqlDbType.DateTime2) { Value = (object?)req.InvoiceDate ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@Location", SqlDbType.NVarChar, 200) { Value = (object?)req.Location?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@LocCode", SqlDbType.NVarChar, 50) { Value = (object?)req.LocCode?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@SoldTo", SqlDbType.NVarChar, 200) { Value = (object?)req.SoldTo?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@CusMob", SqlDbType.NVarChar, 50) { Value = (object?)req.CusMob?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@ChassisNo", SqlDbType.NVarChar, 100) { Value = (object?)req.ChassisNo?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@MotorNo", SqlDbType.NVarChar, 100) { Value = (object?)req.MotorNo?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@ItemModel", SqlDbType.NVarChar, 150) { Value = (object?)req.ItemModel?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@OEMModel", SqlDbType.NVarChar, 150) { Value = (object?)req.OEMModel?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@ColorCode", SqlDbType.NVarChar, 100) { Value = (object?)req.ColorCode?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@SaleType", SqlDbType.NVarChar, 100) { Value = (object?)req.SaleType?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@FinancedBy", SqlDbType.NVarChar, 150) { Value = (object?)req.FinancedBy?.Trim() ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@NetAmount", SqlDbType.Decimal) { Value = (object?)req.NetAmount ?? DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@Remarks", SqlDbType.NVarChar, 500) { Value = (object?)req.Remarks?.Trim() ?? DBNull.Value });
+        }
+
+
+
+
+
+
     }
+
+
+
 }
