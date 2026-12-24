@@ -82,6 +82,23 @@ namespace DMS_BAPL_Data.Repositories.ZoneMasterRepo
                 .ToList();
         }
 
+        public async Task<IEnumerable<ZoneDealerViewModel>> GetAllDealersForMappingAsync()
+        {
+            var (rows, notInZone) = await BuildZoneDealersAsync();
+            return rows
+                .Concat(notInZone.Select(dealer => Clone(dealer, "—", 0, "No Zone")))
+                .GroupBy(dealer => dealer.DealerId)
+                .Select(group => group
+                    .OrderByDescending(dealer => dealer.IsActive)
+                    .ThenBy(dealer => dealer.Source == "Zone Master" ? 0 : 1)
+                    .ThenBy(dealer => dealer.Zone, StringComparer.OrdinalIgnoreCase)
+                    .First())
+                .OrderByDescending(dealer => dealer.IsActive)
+                .ThenBy(dealer => dealer.Zone, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(dealer => dealer.DealerName)
+                .ToList();
+        }
+
         public async Task<ZoneDealerCountResponse> GetZoneDealerCountsAsync()
         {
             var (rows, notInZone) = await BuildZoneDealersAsync();

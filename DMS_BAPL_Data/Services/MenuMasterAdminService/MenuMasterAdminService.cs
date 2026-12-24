@@ -61,7 +61,7 @@ namespace DMS_BAPL_Data.Services.MenuMasterAdminService
     public class MenuMasterAdminService : IMenuMasterAdminService
     {
         private const int AllRights = 31;
-        private static readonly string[] Modules = { "showroom", "workshop", "account" };
+        private static readonly string[] Modules = { "showroom", "workshop", "account", "support" };
         private readonly BapldmsvadContext _context;
 
         public MenuMasterAdminService(BapldmsvadContext context)
@@ -249,7 +249,7 @@ namespace DMS_BAPL_Data.Services.MenuMasterAdminService
             var module = (model.ModuleName ?? "").Trim().ToLowerInvariant().Replace(" ", "").Replace("_", "").Replace("-", "");
             if (module == "accounts") module = "account";
             if (module.Length > 0 && !Modules.Contains(module))
-                throw new ArgumentException("Module must be ShowRoom, WorkShop, Account or blank (all modules).");
+                throw new ArgumentException("Module must be ShowRoom, WorkShop, Account, Support or blank (all modules).");
 
             var path = (model.PathName ?? "").Trim();
             if (path.Length > 0 && !path.StartsWith("/")) path = "/" + path;

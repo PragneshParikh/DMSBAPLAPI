@@ -1,0 +1,101 @@
+using DMS_BAPL_Data.DBModels;
+
+namespace DMS_BAPL_Data.Services.DealerChallan;
+
+public interface IDealerChallanRepository
+{
+    Task<IReadOnlyList<DcInfoDealerOptionDto>> GetActiveDealersAsync(CancellationToken cancellationToken);
+    Task<DcInfoDealerOptionDto?> GetActiveDealerAsync(string dealerCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetChassisNumbersAsync(
+        string dealerCode,
+        string search,
+        CancellationToken cancellationToken);
+    Task<DcInfoSaleInfoDto?> GetLatestSaleInfoAsync(
+        string chassisNo,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DcInfoPartOptionDto>> SearchPartOptionsAsync(
+        string search,
+        CancellationToken cancellationToken);
+    Task<DcInfoPartOptionDto?> GetPartAsync(
+        int partGroupId,
+        string partCode,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequest> CreateAsync(
+        DcInfoRequest request,
+        IReadOnlyList<DcInfoApprovalStep> approvalSteps,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> UpdatePendingRequestAsync(
+        int id,
+        string userId,
+        int expectedApprovalRound,
+        DcInfoRequest changes,
+        IReadOnlyList<DcInfoApprovalStep> approvalSteps,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> CancelPendingRequestAsync(
+        int id,
+        string userId,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> ReviewRequestAsync(
+        int id,
+        string actorUserId,
+        string actorName,
+        IReadOnlyList<DcInfoRequestPart> parts,
+        string? remarks,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> ForwardRequestToGeneralManagerAsync(
+        int id,
+        string actorUserId,
+        string actorName,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> DeleteRequestBySuperAdminAsync(
+        int id,
+        string actorUserId,
+        string actorName,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DcInfoRequest>> GetCreatedRequestsAsync(
+        string userId,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? status,
+        string? search,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DcInfoRequest>> GetApproverRequestsAsync(
+        string userId,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? status,
+        string? search,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DcInfoRequest>> GetAllApprovalRequestsAsync(
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        string? status,
+        string? search,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequest?> GetRequestAsync(int id, CancellationToken cancellationToken);
+    Task<IReadOnlyList<DcInfoChangeRequest>> GetPendingChangeRequestsAsync(
+        string assignedSuperAdminUserId,
+        CancellationToken cancellationToken);
+    Task<DcInfoChangeRequest?> GetChangeRequestAsync(
+        int id,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> CreateChangeRequestAsync(
+        DcInfoChangeRequest changeRequest,
+        CancellationToken cancellationToken);
+    Task<DcInfoRequestActionResult> CompleteChangeRequestAsync(
+        int id,
+        string actorUserId,
+        string actorName,
+        bool approved,
+        IReadOnlyList<DcInfoRequestPart>? parts,
+        string? reviewRemarks,
+        CancellationToken cancellationToken);
+    Task<DcInfoDecisionResult> DecideAsync(
+        int id,
+        string userId,
+        string actorName,
+        string actorDesignation,
+        bool approved,
+        string? remarks,
+        CancellationToken cancellationToken);
+}

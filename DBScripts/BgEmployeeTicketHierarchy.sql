@@ -90,13 +90,24 @@ VALUES
     (@SalesDepartmentId, N'TSM', N'SALES_TSM'),
     (@SalesDepartmentId, N'RSM', N'SALES_RSM'),
     (@SalesDepartmentId, N'ZSM', N'SALES_ZSM'),
-    (@SalesDepartmentId, N'VP', N'SALES_VP'),
-    (@ServicesDepartmentId, N'Engineer', N'SERVICES_ENGINEER'),
-    (@ServicesDepartmentId, N'Sr Engineer', N'SERVICES_SR_ENGINEER'),
-    (@ServicesDepartmentId, N'TSM', N'SERVICES_TSM'),
-    (@ServicesDepartmentId, N'RSM', N'SERVICES_RSM'),
-    (@ServicesDepartmentId, N'ZSM', N'SERVICES_ZSM'),
-    (@ServicesDepartmentId, N'VP', N'SERVICES_VP');
+    (@SalesDepartmentId, N'VP', N'SALES_VP');
+
+INSERT INTO @HierarchyDesignations (DepartmentId, DesignationName, Abbreviation)
+SELECT
+    department.DepartmentId,
+    hierarchy.DesignationName,
+    CONCAT(N'SERVICES_', department.DepartmentId, N'_', hierarchy.Abbreviation)
+FROM dbo.DepartmentMaster department
+CROSS JOIN (VALUES
+    (N'Engineer', N'ENGINEER'),
+    (N'Sr Engineer', N'SR_ENGINEER'),
+    (N'TSM', N'TSM'),
+    (N'RSM', N'RSM'),
+    (N'ZSM', N'ZSM'),
+    (N'VP', N'VP')
+) AS hierarchy(DesignationName, Abbreviation)
+WHERE department.IsActive = 1
+  AND UPPER(LTRIM(RTRIM(department.DepartmentName))) IN ('SERVICE', 'SERVICES');
 
 UPDATE existing
 SET IsActive = 1
@@ -131,3 +142,18 @@ AND NOT EXISTS
 );
 
 COMMIT TRANSACTION;
+
+SELECT
+    department.DepartmentId,
+    department.DepartmentName,
+    designation.DesignationName,
+    designation.Abbreviation,
+    designation.IsActive
+FROM dbo.DepartmentMaster department
+INNER JOIN dbo.DesignationMaster designation
+    ON designation.DepartmentId = department.DepartmentId
+WHERE department.IsActive = 1
+  AND UPPER(LTRIM(RTRIM(department.DepartmentName))) IN ('SERVICE', 'SERVICES')
+  AND UPPER(LTRIM(RTRIM(designation.DesignationName))) IN
+      ('ENGINEER', 'SR ENGINEER', 'TSM', 'RSM', 'ZSM', 'VP')
+ORDER BY department.DepartmentId, designation.DesignationName;

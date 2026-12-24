@@ -180,6 +180,7 @@ FROM (VALUES
     (N'Services', N'Repair Bill', N'SERVICES'),
     (N'Services', N'Warranty', N'SERVICES'),
     (N'Services', N'Free Service Claim', N'SERVICES'),
+    (N'Services', N'DC Info', N'SERVICES'),
     (N'Spares', N'Parts D2D', N'DMS'),
     (N'Spares', N'Parts Inward', N'DMS'),
     (N'Spares', N'Parts Dispatch', N'DMS'),
@@ -451,4 +452,77 @@ BEGIN
     CREATE INDEX IX_ApplicationPermissionHistory_Request_CreatedAt
         ON dbo.ApplicationPermissionHistory (RequestId, CreatedAt);
 END;
+GO
+
+IF OBJECT_ID(N'dbo.SupportTicketDealerChallanDetails', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SupportTicketDealerChallanDetails
+    (
+        TicketId uniqueidentifier NOT NULL CONSTRAINT PK_SupportTicketDealerChallanDetails PRIMARY KEY,
+        SnapshotJson nvarchar(max) NOT NULL,
+        CreatedAt datetimeoffset(7) NOT NULL,
+        CONSTRAINT FK_SupportTicketDealerChallanDetails_Ticket
+            FOREIGN KEY (TicketId) REFERENCES dbo.SupportTickets(Id) ON DELETE CASCADE
+    );
+END;
+GO
+
+IF OBJECT_ID(N'dbo.SupportTicketDealerChallanAccess', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SupportTicketDealerChallanAccess
+    (
+        TicketId uniqueidentifier NOT NULL,
+        UserId nvarchar(450) NOT NULL,
+        CreatedAt datetimeoffset(7) NOT NULL,
+        CONSTRAINT PK_SupportTicketDealerChallanAccess PRIMARY KEY NONCLUSTERED (TicketId, UserId),
+        CONSTRAINT FK_SupportTicketDealerChallanAccess_Ticket
+            FOREIGN KEY (TicketId) REFERENCES dbo.SupportTickets(Id) ON DELETE CASCADE
+    );
+END;
+GO
+
+IF EXISTS
+(
+    SELECT 1
+    FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.SupportTicketDealerChallanAccess')
+      AND name = N'PK_SupportTicketDealerChallanAccess'
+      AND type = 1
+)
+    ALTER TABLE dbo.SupportTicketDealerChallanAccess
+        DROP CONSTRAINT PK_SupportTicketDealerChallanAccess;
+GO
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM sys.key_constraints
+    WHERE parent_object_id = OBJECT_ID(N'dbo.SupportTicketDealerChallanAccess')
+      AND name = N'PK_SupportTicketDealerChallanAccess'
+)
+    ALTER TABLE dbo.SupportTicketDealerChallanAccess
+        ADD CONSTRAINT PK_SupportTicketDealerChallanAccess
+            PRIMARY KEY NONCLUSTERED (TicketId, UserId);
+GO
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.SupportTicketDealerChallanAccess')
+      AND name = N'CX_SupportTicketDealerChallanAccess_TicketId'
+)
+    CREATE CLUSTERED INDEX CX_SupportTicketDealerChallanAccess_TicketId
+        ON dbo.SupportTicketDealerChallanAccess (TicketId);
+GO
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.SupportTicketDealerChallanAccess')
+      AND name = N'IX_SupportTicketDealerChallanAccess_UserId'
+)
+    CREATE INDEX IX_SupportTicketDealerChallanAccess_UserId
+        ON dbo.SupportTicketDealerChallanAccess (UserId);
 GO

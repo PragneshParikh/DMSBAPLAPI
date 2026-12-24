@@ -11,6 +11,8 @@ public sealed record ServiceReminderQuery
     public string? DealerCode { get; init; }
     /// <summary>Optional exact chassis number filter for the legacy archive.</summary>
     public string? ChassisNo { get; init; }
+    /// <summary>Optional status filter for the current DMS reminder report.</summary>
+    public string? Status { get; init; }
     /// <summary>One-based result page.</summary>
     public int Page { get; init; } = 1;
     /// <summary>Number of rows per page.</summary>
@@ -42,7 +44,7 @@ public sealed record ServiceReminderRow(
 
 /// <summary>A paged response from a service reminder report.</summary>
 public sealed record ServiceReminderPage(
-    long Total,
+    bool HasMore,
     int Page,
     int PageSize,
     IReadOnlyList<ServiceReminderRow> Rows);

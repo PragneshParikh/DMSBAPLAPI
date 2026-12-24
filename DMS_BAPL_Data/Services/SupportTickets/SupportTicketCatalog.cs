@@ -27,12 +27,18 @@ public static class SupportTicketCatalog
             },
             "SERVICES" => name switch
             {
-                "ENGINEER" => 0,
+                "COMMANDO" or "ENGINEER" => 0,
                 "SRENGINEER" or "SENIORENGINEER" => 1,
                 "TSM" => 2,
                 "RSM" => 3,
                 "ZSM" => 4,
-                "VP" or "VICEPRESIDENT" or "NATIONALHEAD" => 5,
+                "DEPUTYMANAGER" => 5,
+                "MANAGER" => 6,
+                "SENIORMANAGER" => 7,
+                "ASSISTANTGENERALMANAGER" => 8,
+                "DEPUTYGENERALMANAGER" => 9,
+                "GENERALMANAGER" => 10,
+                "VP" or "VICEPRESIDENT" or "NATIONALHEAD" => 11,
                 _ => -1
             },
             _ => -1
@@ -86,6 +92,18 @@ public static class SupportTicketCatalog
             designation.StartsWith("VP", StringComparison.Ordinal) ||
             designation.EndsWith("VP", StringComparison.Ordinal))
             return "VP";
+        if (designation.Contains("ASSISTANTGENERALMANAGER", StringComparison.Ordinal))
+            return "ASSISTANTGENERALMANAGER";
+        if (designation.Contains("DEPUTYGENERALMANAGER", StringComparison.Ordinal))
+            return "DEPUTYGENERALMANAGER";
+        if (designation.Contains("SENIORMANAGER", StringComparison.Ordinal))
+            return "SENIORMANAGER";
+        if (designation.Contains("SRENGINEER", StringComparison.Ordinal))
+            return "SENIORENGINEER";
+        if (designation.Contains("DEPUTYMANAGER", StringComparison.Ordinal))
+            return "DEPUTYMANAGER";
+        if (designation.Contains("GENERALMANAGER", StringComparison.Ordinal))
+            return "GENERALMANAGER";
         if (designation.Contains("ZSM", StringComparison.Ordinal) ||
             designation.Contains("ZONALSALESMANAGER", StringComparison.Ordinal) ||
             designation.Contains("ZONESALESMANAGER", StringComparison.Ordinal))
@@ -96,6 +114,8 @@ public static class SupportTicketCatalog
         if (designation.Contains("TSM", StringComparison.Ordinal) ||
             designation.Contains("TERRITORYSALESMANAGER", StringComparison.Ordinal))
             return "TSM";
+        if (designation.Contains("MANAGER", StringComparison.Ordinal))
+            return "MANAGER";
         if (designation.Contains("COMMANDO", StringComparison.Ordinal))
             return "COMMANDO";
         if (designation.Contains("SENIORENGINEER", StringComparison.Ordinal))

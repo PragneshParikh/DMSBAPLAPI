@@ -102,6 +102,84 @@ public sealed record SupportTicketAssignmentOptionsDto(
     IReadOnlyList<SupportTicketAssigneeDto> Users,
     bool HasHierarchyMapping);
 
+/// <summary>Vehicle and part data saved with a Dealer Challan request.</summary>
+public sealed record DealerChallanSnapshotDto(
+    string DealerCode,
+    string DealerName,
+    string ChassisNo,
+    string? RegistrationNo,
+    string? EngineNo,
+    DateTimeOffset? SaleDate,
+    string? ModelName,
+    string? ColorName,
+    IReadOnlyList<DealerChallanBatteryDto> Batteries,
+    IReadOnlyList<DealerChallanComponentDto> Motors,
+    IReadOnlyList<DealerChallanComponentDto> Chargers,
+    IReadOnlyList<DealerChallanComponentDto> Controllers,
+    IReadOnlyList<DealerChallanComponentDto> Converters,
+    DateTimeOffset? InsuranceDate,
+    string? PolicyNo,
+    DateTimeOffset? PolicyExpiryDate,
+    string? InsuranceCompany,
+    int PartGroupId,
+    string PartGroupName,
+    string PartCode,
+    string PartDescription);
+
+/// <summary>Battery information captured when the Dealer Challan request is created.</summary>
+public sealed record DealerChallanBatteryDto(
+    int? Position,
+    string? SerialNumber,
+    string? Make,
+    string? Capacity,
+    string? ChemicalType);
+
+/// <summary>Vehicle component information captured when the Dealer Challan request is created.</summary>
+public sealed record DealerChallanComponentDto(int? Position, string? ComponentNumber);
+
+/// <summary>Payload for submitting a Dealer Challan request.</summary>
+public sealed record CreateDealerChallanRequest
+{
+    [Required, StringLength(100)]
+    public required string DealerCode { get; init; }
+
+    [Required, StringLength(100)]
+    public required string ChassisNo { get; init; }
+
+    [Range(1, int.MaxValue)]
+    public required int PartGroupId { get; init; }
+
+    [Required, StringLength(100)]
+    public required string PartCode { get; init; }
+
+    [StringLength(2000)]
+    public string? Remarks { get; init; }
+}
+
+/// <summary>A chassis number available for a selected dealer.</summary>
+public sealed record DealerChallanChassisDto(string ChassisNo);
+
+/// <summary>A part code available for a Dealer Challan request.</summary>
+public sealed record DealerChallanPartOptionDto(int PartGroupId, string PartCode, string? Description);
+
+/// <summary>Vehicle information available for a selected dealer and chassis.</summary>
+public sealed record DealerChallanVehicleDto(
+    string ChassisNo,
+    string? RegistrationNo,
+    string? EngineNo,
+    DateTimeOffset? SaleDate,
+    string? ModelName,
+    string? ColorName,
+    IReadOnlyList<DealerChallanBatteryDto> Batteries,
+    IReadOnlyList<DealerChallanComponentDto> Motors,
+    IReadOnlyList<DealerChallanComponentDto> Chargers,
+    IReadOnlyList<DealerChallanComponentDto> Controllers,
+    IReadOnlyList<DealerChallanComponentDto> Converters,
+    DateTimeOffset? InsuranceDate,
+    string? PolicyNo,
+    DateTimeOffset? PolicyExpiryDate,
+    string? InsuranceCompany);
+
 /// <summary>Payload for adding an employee remark, escalation question, support question, or reply.</summary>
 public sealed record CreateSupportTicketActivityRequest
 {
@@ -200,7 +278,8 @@ public sealed record SupportTicketDto(
     bool HasUnreadUpdates,
     int UnreadActivityCount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DealerChallanSnapshotDto? DealerChallan = null);
 
 /// <summary>Paginated ticket queue or dealer ticket list.</summary>
 public sealed record SupportTicketPageDto(
@@ -237,6 +316,9 @@ public sealed record DecideSupportTicketApprovalRequest
 
     [StringLength(2000)]
     public string? Note { get; init; }
+
+    [StringLength(450)]
+    public string? AssignedUserId { get; init; }
 }
 
 /// <summary>Unread ticket count for the authenticated administrator's notification bell.</summary>

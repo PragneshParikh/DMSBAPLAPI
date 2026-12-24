@@ -76,6 +76,20 @@ public sealed class SupportTicketApprovalRequest
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
+public sealed class SupportTicketDealerChallanDetail
+{
+    public Guid TicketId { get; set; }
+    public string SnapshotJson { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class SupportTicketDealerChallanAccess
+{
+    public Guid TicketId { get; set; }
+    public string UserId { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 public sealed class SupportTicketNumberSequence
 {
     public string DealerCode { get; set; } = string.Empty;

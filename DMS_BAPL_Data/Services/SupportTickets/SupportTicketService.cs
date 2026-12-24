@@ -1,7 +1,10 @@
 using System.Text;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Repositories.VehicleInfoRepo;
 using DMS_BAPL_Data.Services.EmailService;
+using DMS_BAPL_Utils.ViewModels;
 using MailKit.Net.Smtp;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
@@ -12,6 +15,7 @@ namespace DMS_BAPL_Data.Services.SupportTickets;
 public sealed class SupportTicketService(
     ISupportTicketRepository repository,
     IEmailService emailService,
+    IVehicleInfoRepo vehicleInfoRepo,
     IWebHostEnvironment environment,
     IConfiguration configuration,
     ILogger<SupportTicketService> logger) : ISupportTicketService
@@ -44,6 +48,182 @@ public sealed class SupportTicketService(
             [".webm"] = ("video/webm", ["video/webm"])
         };
 
+    public async Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetDealerChallanDealersAsync(
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken)
+    {
+        await EnsureDealerChallanEmployeeAsync(userId, isAdmin, cancellationToken);
+        return await repository.GetDealerChallanDealersAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DealerChallanChassisDto>> GetDealerChallanChassisAsync(
+        string userId,
+        bool isAdmin,
+        string dealerCode,
+        string? search,
+        CancellationToken cancellationToken)
+    {
+        await EnsureDealerChallanEmployeeAsync(userId, isAdmin, cancellationToken);
+        if (string.IsNullOrWhiteSpace(dealerCode))
+            throw new SupportTicketValidationException("Select a dealer before searching chassis numbers.");
+        if (search?.Length > 100)
+            throw new SupportTicketValidationException("Chassis search must be 100 characters or fewer.");
+        if (await repository.GetDealerChallanDealerAsync(dealerCode.Trim(), cancellationToken) is null)
+            throw new SupportTicketValidationException("The selected dealer was not found.");
+
+        var chassisNumbers = await repository.GetDealerChallanChassisAsync(
+            dealerCode.Trim(), search, cancellationToken);
+        return chassisNumbers.Select(number => new DealerChallanChassisDto(number)).ToArray();
+    }
+
+    public async Task<IReadOnlyList<DealerChallanPartOptionDto>> SearchDealerChallanPartsAsync(
+        string userId,
+        bool isAdmin,
+        string search,
+        CancellationToken cancellationToken)
+    {
+        await EnsureDealerChallanEmployeeAsync(userId, isAdmin, cancellationToken);
+        if (string.IsNullOrWhiteSpace(search))
+            return [];
+        if (search.Length > 100)
+            throw new SupportTicketValidationException("Part search must be 100 characters or fewer.");
+
+        var searchTerm = search.Trim();
+        if (searchTerm.Length < 2)
+            return [];
+
+        return await repository.SearchDealerChallanPartsAsync(searchTerm, cancellationToken);
+    }
+
+    public async Task<DealerChallanVehicleDto?> GetDealerChallanVehicleAsync(
+        string userId,
+        bool isAdmin,
+        string dealerCode,
+        string chassisNo,
+        CancellationToken cancellationToken)
+    {
+        await EnsureDealerChallanEmployeeAsync(userId, isAdmin, cancellationToken);
+        if (string.IsNullOrWhiteSpace(dealerCode) || string.IsNullOrWhiteSpace(chassisNo))
+            throw new SupportTicketValidationException("Select a dealer and chassis number.");
+        var matchedChassisNo = (await repository.GetDealerChallanChassisAsync(
+                dealerCode.Trim(), chassisNo.Trim(), cancellationToken))
+            .FirstOrDefault(number => string.Equals(
+                number.Trim(), chassisNo.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (matchedChassisNo is null)
+            return null;
+
+        var vehicle = await vehicleInfoRepo.GetVehicleInfoByRegNoChassis(
+            null, matchedChassisNo.Trim(), dealerCode.Trim());
+        return vehicle?.VehicleDetails is null ? null : ToDealerChallanVehicleDto(vehicle.VehicleDetails);
+    }
+
+    public async Task<CreateSupportTicketResponse> CreateDealerChallanAsync(
+        string userId,
+        string displayName,
+        CreateDealerChallanRequest request,
+        CancellationToken cancellationToken)
+    {
+        var employees = await repository.GetWorkflowEmployeesAsync(cancellationToken);
+        var creator = employees.FirstOrDefault(employee => employee.UserId == userId)
+            ?? throw new SupportTicketValidationException("The employee login is not mapped to BG Employee Master.");
+        if (SupportTicketCatalog.NormalizeDepartment(creator.DepartmentName) != "SERVICES")
+            throw new SupportTicketValidationException("Only Services employees can submit DC Info requests.");
+
+        var chain = GetReportingChain(creator, employees);
+        var generalManager = chain.FirstOrDefault(employee =>
+            SupportTicketCatalog.NormalizeDepartment(employee.DepartmentName) == "SERVICES" &&
+            NormalizeDesignation(employee.DesignationName).Contains("GENERALMANAGER", StringComparison.Ordinal));
+        if (generalManager is null || string.IsNullOrWhiteSpace(generalManager.UserId))
+            throw new SupportTicketValidationException(
+                "No General Manager with an active login was found in the employee's Reporting To chain.");
+
+        var dealerCode = request.DealerCode.Trim();
+        var dealer = await repository.GetDealerAsync(dealerCode, cancellationToken)
+            ?? throw new SupportTicketValidationException("The selected dealer was not found or is inactive.");
+        var chassisNo = request.ChassisNo.Trim();
+        if (!(await repository.GetDealerChallanChassisAsync(dealerCode, chassisNo, cancellationToken))
+            .Contains(chassisNo, StringComparer.OrdinalIgnoreCase))
+            throw new SupportTicketValidationException("The selected chassis does not belong to this dealer.");
+        var vehicle = await vehicleInfoRepo.GetVehicleInfoByRegNoChassis(null, chassisNo, dealerCode);
+        if (vehicle?.VehicleDetails is null)
+            throw new SupportTicketValidationException("Vehicle details were not found for the selected dealer and chassis.");
+
+        var partCode = request.PartCode.Trim();
+        var item = await repository.GetDealerChallanItemAsync(request.PartGroupId, partCode, cancellationToken)
+            ?? throw new SupportTicketValidationException("The selected part code is not active in the selected group.");
+        var snapshot = ToDealerChallanSnapshot(dealer, vehicle.VehicleDetails, item);
+        var remarks = request.Remarks?.Trim() ?? string.Empty;
+        if (remarks.Length > 2000)
+            throw new SupportTicketValidationException("Remarks cannot exceed 2000 characters.");
+
+        var now = DateTimeOffset.UtcNow;
+        var ticketId = Guid.NewGuid();
+        var ticket = new SupportTicket
+        {
+            Id = ticketId,
+            DealerCode = dealer.Dealercode,
+            DealerName = dealer.Compname,
+            DealerContactName = dealer.Contactperson,
+            DealerPhone = dealer.Mobile,
+            DealerEmail = dealer.Email,
+            ContactPersonName = creator.DisplayName,
+            ContactPersonMobile = creator.PhoneNumber ?? string.Empty,
+            Category = "Services",
+            Subcategory = "DC Info",
+            TeamName = "SERVICES",
+            Priority = "Medium",
+            Remarks = remarks,
+            Status = "Open",
+            CreatedByUserId = userId,
+            AssignedSuperAdminUserId = generalManager.UserId,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var approval = new SupportTicketApprovalRequest
+        {
+            Id = Guid.NewGuid(),
+            TicketId = ticketId,
+            RequestedByUserId = userId,
+            RequestedByDisplayName = displayName,
+            CurrentApproverUserId = generalManager.UserId,
+            CurrentLevel = SupportTicketCatalog.GetHierarchyOrder(
+                generalManager.DepartmentName, generalManager.DesignationName),
+            Reason = "Dealer Challan approval requested.",
+            Status = "Pending",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var accessUserIds = chain
+            .Where(employee => !string.IsNullOrWhiteSpace(employee.UserId))
+            .Select(employee => employee.UserId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        await repository.CreateDealerChallanAsync(
+            ticket,
+            new SupportTicketDealerChallanDetail
+            {
+                TicketId = ticketId,
+                SnapshotJson = JsonSerializer.Serialize(snapshot),
+                CreatedAt = now
+            },
+            approval,
+            accessUserIds,
+            displayName,
+            cancellationToken);
+
+        var view = await repository.GetTicketAsync(ticketId, userId, cancellationToken)
+            ?? throw new InvalidOperationException("The Dealer Challan ticket was saved but could not be reloaded.");
+        return new CreateSupportTicketResponse(
+            Map(view),
+            new SupportTicketNotificationDto(
+                "notSent",
+                0,
+                0,
+                "DC Info notifications are in-app only; no email was sent."));
+    }
+
     public async Task<SupportTicketLookupsDto> GetLookupsAsync(
         string userId,
         bool isAdmin,
@@ -54,7 +234,8 @@ public sealed class SupportTicketService(
         SupportTicketDealerDto? dealerDto = null;
         IReadOnlyList<SupportTicketLocationDto> locations = Array.Empty<SupportTicketLocationDto>();
         var isSupportAgent = !isAdmin &&
-            await repository.IsAssignableUserAsync(userId, cancellationToken);
+            (await repository.IsAssignableUserAsync(userId, cancellationToken) ||
+             await repository.HasAnyDealerChallanAccessAsync(userId, cancellationToken));
         if (isEmployee && !isAdmin && !isSupportAgent)
             throw new SupportTicketValidationException(
                 "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
@@ -358,16 +539,19 @@ public sealed class SupportTicketService(
         DateOnly? fromDate,
         DateOnly? toDate,
         string? search,
+        string? subcategory,
         int page,
         int pageSize,
         CancellationToken cancellationToken)
     {
         var isSupportAgent = !isAdmin &&
             await repository.IsAssignableUserAsync(userId, cancellationToken);
-        if (isEmployee && !isAdmin && !isSupportAgent)
+        var isDealerChallanParticipant = !isAdmin &&
+            await repository.HasAnyDealerChallanAccessAsync(userId, cancellationToken);
+        if (isEmployee && !isAdmin && !isSupportAgent && !isDealerChallanParticipant)
             throw new SupportTicketValidationException(
                 "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
-        if (!isAdmin && !isSupportAgent && string.IsNullOrWhiteSpace(dealerCode))
+        if (!isAdmin && !isSupportAgent && !isDealerChallanParticipant && string.IsNullOrWhiteSpace(dealerCode))
             throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
         if (fromDate.HasValue && toDate.HasValue && fromDate.Value > toDate.Value)
             throw new SupportTicketValidationException("The start date must be on or before the end date.");
@@ -375,6 +559,8 @@ public sealed class SupportTicketService(
             throw new SupportTicketValidationException("The requested ticket status is invalid.");
         if (search?.Length > 100)
             throw new SupportTicketValidationException("Ticket search must be 100 characters or fewer.");
+        if (subcategory?.Length > 120)
+            throw new SupportTicketValidationException("Ticket subcategory filter must be 120 characters or fewer.");
 
         page = Math.Clamp(page, 1, 100000);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -384,12 +570,13 @@ public sealed class SupportTicketService(
         var result = await repository.GetPageAsync(
             isAdmin,
             adminDepartmentScope,
-            isAdmin || isSupportAgent ? null : dealerCode,
-            isAdmin || isSupportAgent ? filterDealerCode : null,
+            isAdmin || isSupportAgent || isDealerChallanParticipant ? null : dealerCode,
+            isAdmin || isSupportAgent || isDealerChallanParticipant ? filterDealerCode : null,
             string.IsNullOrWhiteSpace(status) ? null : SupportTicketCatalog.CanonicalStatus(status),
             fromDate,
             toDate,
             string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
+            string.IsNullOrWhiteSpace(subcategory) ? null : subcategory.Trim(),
             userId,
             page,
             pageSize,
@@ -476,7 +663,10 @@ public sealed class SupportTicketService(
     {
         var isSupportAgent = !isAdmin &&
             await repository.IsAssignableUserAsync(userId, cancellationToken);
-        if (!isAdmin && !isSupportAgent && !isEmployee && string.IsNullOrWhiteSpace(dealerCode))
+        var isDealerChallanParticipant = !isAdmin &&
+            await repository.HasAnyDealerChallanAccessAsync(userId, cancellationToken);
+        if (!isAdmin && !isSupportAgent && !isDealerChallanParticipant &&
+            !isEmployee && string.IsNullOrWhiteSpace(dealerCode))
             return Array.Empty<SupportTicketNotificationItemDto>();
 
         var adminDepartmentScope = isAdmin
@@ -485,7 +675,8 @@ public sealed class SupportTicketService(
         var result = await repository.GetPageAsync(
             isAdmin,
             adminDepartmentScope,
-            isAdmin || isSupportAgent ? null : dealerCode,
+            isAdmin || isSupportAgent || isDealerChallanParticipant ? null : dealerCode,
+            null,
             null,
             null,
             null,
@@ -539,8 +730,17 @@ public sealed class SupportTicketService(
         if (view is null)
             return null;
 
-        var options = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
-        var assignees = FilterConfiguredSupportAdmins(options.Users);
+        var isDealerChallan = IsDealerChallan(view.Ticket);
+        if (!isAdmin && (!isDealerChallan || view.Approval?.CurrentApproverUserId != actorUserId))
+            return null;
+
+        var options = isDealerChallan
+            ? await repository.GetDealerChallanAssignmentOptionsAsync(
+                view.Ticket,
+                view.Approval?.CurrentApproverUserId ?? actorUserId,
+                cancellationToken)
+            : await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        var assignees = isDealerChallan ? options.Users : FilterConfiguredSupportAdmins(options.Users);
         return new SupportTicketAssignmentOptionsDto(
             options.DepartmentName,
             options.ZoneNames,
@@ -571,8 +771,17 @@ public sealed class SupportTicketService(
 
         var isHierarchyEmployee = !isAdmin &&
             await repository.IsAssignableUserAsync(actorUserId, cancellationToken);
-        if (!isAdmin && !isHierarchyEmployee)
+        var isDealerChallan = IsDealerChallan(view.Ticket);
+        var isDealerChallanParticipant = isDealerChallan &&
+            await repository.HasDealerChallanAccessAsync(ticketId, actorUserId, cancellationToken);
+        if (!isAdmin && !isHierarchyEmployee && !isDealerChallanParticipant)
             throw new SupportTicketValidationException("Only a mapped employee or support administrator can add ticket updates.");
+        if (isDealerChallan)
+        {
+            if (forSupportQuestion)
+                throw new SupportTicketValidationException("DC Info remarks are visible to the reporting chain and do not use support questions.");
+            return Array.Empty<SupportTicketAssigneeDto>();
+        }
         if (forSupportQuestion && !isAdmin)
             throw new SupportTicketValidationException("Only a support administrator can ask the ZSM a question.");
         if (!forSupportQuestion && isAdmin)
@@ -623,8 +832,13 @@ public sealed class SupportTicketService(
             await repository.IsAssignableUserAsync(actorUserId, cancellationToken);
         var normalizedType = activityType.Trim();
         var isTicketReply = normalizedType == "TicketReply";
-        if (!isTicketReply && !isAdmin && !isHierarchyEmployee)
+        var isDealerChallan = IsDealerChallan(view.Ticket);
+        var isDealerChallanParticipant = isDealerChallan &&
+            await repository.HasDealerChallanAccessAsync(ticketId, actorUserId, cancellationToken);
+        if (!isTicketReply && !isAdmin && !isHierarchyEmployee && !isDealerChallanParticipant)
             throw new SupportTicketValidationException("Only a mapped employee or support administrator can add ticket updates.");
+        if (isDealerChallan && normalizedType is not ("EmployeeRemark" or "TicketReply"))
+            throw new SupportTicketValidationException("DC Info supports employee remarks and replies only.");
 
         IReadOnlyList<SupportTicketAssignableUser> allowedRecipients;
         if (isTicketReply)
@@ -635,7 +849,7 @@ public sealed class SupportTicketService(
         }
         else if (normalizedType == "EmployeeRemark")
         {
-            if (isAdmin || recipientUserIds.Count != 0)
+            if ((isAdmin && !isDealerChallan) || recipientUserIds.Count != 0)
                 throw new SupportTicketValidationException("An employee remark does not have recipients.");
             allowedRecipients = Array.Empty<SupportTicketAssignableUser>();
         }
@@ -799,20 +1013,60 @@ public sealed class SupportTicketService(
         if (view is null)
             return null;
 
+        var isDealerChallan = IsDealerChallan(view.Ticket);
+        if (!isAdmin && !isDealerChallan)
+            throw new SupportTicketValidationException("Only a support administrator can assign this ticket.");
         var requestedAssigneeId = string.IsNullOrWhiteSpace(assignedUserId) ? null : assignedUserId;
         var previousId = view.Ticket.AssignedSuperAdminUserId;
         var previousStatus = view.Ticket.Status;
+        SupportTicketAssignableUser? assignee = null;
+        if (isDealerChallan)
+        {
+            if (!isAdmin && view.Approval?.CurrentApproverUserId != actorUserId)
+                throw new SupportTicketValidationException("Only the General Manager can assign this Dealer Challan request.");
+            if (view.Approval?.Status != "Approved")
+                throw new SupportTicketValidationException("The Dealer Challan request must be approved before assignment.");
+
+            var options = await repository.GetDealerChallanAssignmentOptionsAsync(
+                view.Ticket,
+                view.Approval.CurrentApproverUserId,
+                cancellationToken);
+            var selectedId = requestedAssigneeId ??
+                options.Users.FirstOrDefault(user =>
+                    NormalizeDesignation(user.RoleName).Contains("SENIORENGINEER", StringComparison.Ordinal))
+                    ?.User.Id;
+            if (selectedId is null)
+                throw new SupportTicketValidationException(
+                    "No Senior Engineer or selected eligible assignee is available under this General Manager.");
+            assignee = options.Users.FirstOrDefault(user =>
+                user.User.Id.Equals(selectedId, StringComparison.Ordinal));
+            if (assignee is null)
+                throw new SupportTicketValidationException(
+                    "Select a SuperAdmin or direct report of the approving General Manager.");
+
+            var employees = await repository.GetWorkflowEmployeesAsync(cancellationToken);
+            var assignedEmployee = employees.FirstOrDefault(employee => employee.UserId == assignee.User.Id);
+            var accessIds = assignedEmployee is null
+                ? new[] { assignee.User.Id }
+                : GetReportingChain(assignedEmployee, employees)
+                    .Where(employee => !string.IsNullOrWhiteSpace(employee.UserId))
+                    .Select(employee => employee.UserId!)
+                    .ToArray();
+            await repository.AddDealerChallanAccessAsync(ticketId, accessIds, cancellationToken);
+        }
+
         var statusNeedsAssignmentUpdate =
+            isDealerChallan ||
             (requestedAssigneeId is not null &&
              (previousStatus is "Open" or "New" or "Reopened")) ||
             (requestedAssigneeId is null && previousStatus == "Assigned");
-        if (string.Equals(previousId, requestedAssigneeId, StringComparison.Ordinal) &&
+        if (!isDealerChallan &&
+            string.Equals(previousId, requestedAssigneeId, StringComparison.Ordinal) &&
             !statusNeedsAssignmentUpdate)
             return new UpdateSupportTicketResponse(Map(view), new SupportTicketNotificationDto(
                 "notSent", 0, 0, "Ticket assignment was unchanged."));
 
-        SupportTicketAssignableUser? assignee = null;
-        if (requestedAssigneeId is not null)
+        if (!isDealerChallan && requestedAssigneeId is not null)
         {
             if (string.Equals(previousId, requestedAssigneeId, StringComparison.Ordinal))
                 assignee = view.AssignedUser;
@@ -828,7 +1082,9 @@ public sealed class SupportTicketService(
         }
 
         view.Ticket.AssignedSuperAdminUserId = assignee?.User.Id;
-        if (assignee is not null &&
+        if (isDealerChallan)
+            view.Ticket.Status = "Assigned";
+        else if (assignee is not null &&
             (previousStatus is "Open" or "New" or "Reopened"))
             view.Ticket.Status = "Assigned";
         else if (assignee is null && previousStatus == "Assigned")
@@ -888,6 +1144,8 @@ public sealed class SupportTicketService(
             cancellationToken);
         if (view is null)
             return null;
+        if (IsDealerChallan(view.Ticket))
+            throw new SupportTicketValidationException("Dealer Challan approval requests are created with the DC Info form.");
         if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 2000)
             throw new SupportTicketValidationException("An approval reason is required and must be at most 2000 characters.");
         if (await repository.GetPendingApprovalAsync(ticketId, cancellationToken) is not null)
@@ -948,6 +1206,7 @@ public sealed class SupportTicketService(
         Guid ticketId,
         string decision,
         string? note,
+        string? assignedUserId,
         string actorUserId,
         string actorDisplayName,
         bool isAdmin,
@@ -966,25 +1225,81 @@ public sealed class SupportTicketService(
         if (note?.Length > 2000)
             throw new SupportTicketValidationException("Approval notes cannot exceed 2000 characters.");
 
+        var isDealerChallan = IsDealerChallan(view.Ticket);
         var approval = await repository.GetPendingApprovalAsync(ticketId, cancellationToken);
         if (approval is null)
             throw new SupportTicketValidationException("There is no pending approval request for this ticket.");
-        if (!isAdmin && !approval.CurrentApproverUserId.Equals(actorUserId, StringComparison.Ordinal))
+        if ((!isAdmin || isDealerChallan) &&
+            !approval.CurrentApproverUserId.Equals(actorUserId, StringComparison.Ordinal))
             throw new SupportTicketValidationException("Only the current approver can decide this request.");
 
         var isApproved = decision.Equals("Approved", StringComparison.OrdinalIgnoreCase);
         if (!isApproved && !decision.Equals("Rejected", StringComparison.OrdinalIgnoreCase))
             throw new SupportTicketValidationException("Approval decision must be Approved or Rejected.");
 
-        var hierarchy = await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
-        var currentApprover = hierarchy.Users.FirstOrDefault(user =>
-            user.User.Id.Equals(approval.CurrentApproverUserId, StringComparison.Ordinal));
-        var nextApprover = isApproved
+        if (isDealerChallan && !isApproved && string.IsNullOrWhiteSpace(note))
+            throw new SupportTicketValidationException("A rejection reason is required for Dealer Challan requests.");
+
+        var hierarchy = isDealerChallan
+            ? await repository.GetDealerChallanAssignmentOptionsAsync(
+                view.Ticket,
+                approval.CurrentApproverUserId,
+                cancellationToken)
+            : await repository.GetAssignmentOptionsAsync(view.Ticket, cancellationToken);
+        var currentApprover = isDealerChallan
+            ? view.AssignedUser
+            : hierarchy.Users.FirstOrDefault(user =>
+                user.User.Id.Equals(approval.CurrentApproverUserId, StringComparison.Ordinal));
+        var nextApprover = !isDealerChallan && isApproved
             ? hierarchy.Users
                 .Where(user => user.HierarchyOrder > approval.CurrentLevel && user.HierarchyOrder < int.MaxValue)
                 .OrderBy(user => user.HierarchyOrder)
                 .FirstOrDefault()
             : null;
+        SupportTicketAssignableUser? dealerChallanAssignee = null;
+        var additionalHistory = new List<SupportTicketHistory>();
+        IReadOnlyList<string>? addedAccessIds = null;
+        var previousStatus = view.Ticket.Status;
+        if (isDealerChallan && isApproved)
+        {
+            var selectedId = string.IsNullOrWhiteSpace(assignedUserId)
+                ? hierarchy.Users.FirstOrDefault(user =>
+                    SupportTicketCatalog.GetHierarchyOrder("SERVICES", user.RoleName) == 1)
+                    ?.User.Id
+                : assignedUserId.Trim();
+            if (selectedId is null)
+                throw new SupportTicketValidationException(
+                    "No Senior Engineer is available under this General Manager. Select an eligible assignee.");
+            dealerChallanAssignee = hierarchy.Users.FirstOrDefault(user =>
+                user.User.Id.Equals(selectedId, StringComparison.Ordinal));
+            if (dealerChallanAssignee is null)
+                throw new SupportTicketValidationException(
+                    "Select a SuperAdmin or direct report of the approving General Manager.");
+
+            var employees = await repository.GetWorkflowEmployeesAsync(cancellationToken);
+            var assignedEmployee = employees.FirstOrDefault(employee =>
+                employee.UserId == dealerChallanAssignee.User.Id);
+            addedAccessIds = assignedEmployee is null
+                ? new[] { dealerChallanAssignee.User.Id }
+                : GetReportingChain(assignedEmployee, employees)
+                    .Where(employee => !string.IsNullOrWhiteSpace(employee.UserId))
+                    .Select(employee => employee.UserId!)
+                    .ToArray();
+            view.Ticket.AssignedSuperAdminUserId = dealerChallanAssignee.User.Id;
+            view.Ticket.Status = "Assigned";
+            additionalHistory.Add(MakeHistory(
+                view.Ticket,
+                "AssignmentChanged",
+                view.AssignedUser?.DisplayName,
+                dealerChallanAssignee.DisplayName,
+                actorUserId,
+                actorDisplayName));
+        }
+        else if (isDealerChallan)
+        {
+            view.Ticket.Status = "Rejected";
+        }
+
         var now = DateTimeOffset.UtcNow;
         if (isApproved && nextApprover is not null)
         {
@@ -1001,7 +1316,17 @@ public sealed class SupportTicketService(
         }
         approval.UpdatedAt = now;
         view.Ticket.UpdatedAt = now;
-        var nextLabel = nextApprover?.DisplayName ?? approval.Status;
+        var nextLabel = dealerChallanAssignee?.DisplayName ?? nextApprover?.DisplayName ?? approval.Status;
+        if (!previousStatus.Equals(view.Ticket.Status, StringComparison.OrdinalIgnoreCase))
+        {
+            additionalHistory.Add(MakeHistory(
+                view.Ticket,
+                "StatusChanged",
+                previousStatus,
+                view.Ticket.Status,
+                actorUserId,
+                actorDisplayName));
+        }
         await repository.UpdateApprovalRequestAsync(
             view.Ticket,
             approval,
@@ -1013,6 +1338,8 @@ public sealed class SupportTicketService(
                 actorUserId,
                 actorDisplayName,
                 note),
+            additionalHistory,
+            addedAccessIds,
             cancellationToken);
 
         var recipient = nextApprover?.Email;
@@ -1024,7 +1351,7 @@ public sealed class SupportTicketService(
         }
         var notification = await NotifyAssignedUserAsync(
             view.Ticket,
-            recipient,
+            isDealerChallan ? null : recipient,
             BuildTicketEmailHtml(
                 view.Ticket,
                 nextApprover is null
@@ -1054,6 +1381,8 @@ public sealed class SupportTicketService(
             ticketId, actorUserId, isAdmin, adminDepartmentScope, dealerCode, cancellationToken);
         if (view is null)
             return null;
+        if (IsDealerChallan(view.Ticket))
+            throw new SupportTicketValidationException("Dealer Challan status is controlled by its approval and assignment workflow.");
         if (!SupportTicketCatalog.IsValidStatus(status) ||
             status.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
             status.Equals("Assigned", StringComparison.OrdinalIgnoreCase) ||
@@ -1398,6 +1727,13 @@ public sealed class SupportTicketService(
         string html,
         CancellationToken cancellationToken)
     {
+        if (IsDealerChallan(ticket))
+            return new SupportTicketNotificationDto(
+                "notSent",
+                0,
+                0,
+                "DC Info notifications are in-app only; no email was sent.");
+
         var addresses = recipients
             .Where(IsEmail)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1484,6 +1820,135 @@ public sealed class SupportTicketService(
             "sent", addresses.Length, 0, $"Sent one threaded email update to {addresses.Length} recipient(s).");
     }
 
+    private async Task EnsureDealerChallanEmployeeAsync(
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken)
+    {
+        if (isAdmin)
+            return;
+
+        var employee = (await repository.GetWorkflowEmployeesAsync(cancellationToken))
+            .FirstOrDefault(candidate => candidate.UserId == userId);
+        if (employee is null ||
+            SupportTicketCatalog.NormalizeDepartment(employee.DepartmentName) != "SERVICES")
+            throw new SupportTicketValidationException("DC Info is available to authenticated Services employees only.");
+    }
+
+    private static IReadOnlyList<SupportTicketWorkflowEmployee> GetReportingChain(
+        SupportTicketWorkflowEmployee employee,
+        IReadOnlyList<SupportTicketWorkflowEmployee> employees)
+    {
+        var chain = new List<SupportTicketWorkflowEmployee> { employee };
+        var visited = new HashSet<int> { employee.EmployeeId };
+        var current = employee;
+        while (!string.IsNullOrWhiteSpace(current.ReportingTo))
+        {
+            var managerId = ResolveReportingEmployeeId(current.ReportingTo, employees);
+            if (!managerId.HasValue)
+                throw new SupportTicketValidationException(
+                    $"Reporting To value '{current.ReportingTo}' could not be resolved to an active employee.");
+            if (!visited.Add(managerId.Value))
+                throw new SupportTicketValidationException("A cycle was found in the employee Reporting To chain.");
+            current = employees.FirstOrDefault(candidate => candidate.EmployeeId == managerId.Value)
+                ?? throw new SupportTicketValidationException(
+                    "The employee Reporting To chain contains a manager who is inactive or missing.");
+            chain.Add(current);
+            if (chain.Count > 64)
+                throw new SupportTicketValidationException("The employee Reporting To chain exceeds the supported depth.");
+        }
+        return chain;
+    }
+
+    private static int? ResolveReportingEmployeeId(
+        string? reportingTo,
+        IReadOnlyList<SupportTicketWorkflowEmployee> employees)
+    {
+        if (string.IsNullOrWhiteSpace(reportingTo))
+            return null;
+        var value = reportingTo.Trim();
+        if (int.TryParse(value, out var employeeId))
+            return employeeId;
+        return employees.FirstOrDefault(employee =>
+            string.Equals(employee.EmployeeCode, value, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(employee.TsmCode, value, StringComparison.OrdinalIgnoreCase))?.EmployeeId;
+    }
+
+    private static string NormalizeDesignation(string? designation) =>
+        new((designation ?? string.Empty)
+            .Where(char.IsLetterOrDigit)
+            .Select(char.ToUpperInvariant)
+            .ToArray());
+
+    private static bool IsDealerChallan(SupportTicket ticket) =>
+        ticket.Category.Equals("Services", StringComparison.OrdinalIgnoreCase) &&
+        ticket.Subcategory.Equals("DC Info", StringComparison.OrdinalIgnoreCase);
+
+    private static DealerChallanVehicleDto ToDealerChallanVehicleDto(VehicleDetailsViewModel vehicle) =>
+        new(
+            vehicle.ChassisNo,
+            vehicle.RegNo,
+            vehicle.EngineNo,
+            ToBusinessDate(vehicle.SaleDate),
+            vehicle.ModelName,
+            vehicle.ColorName,
+            vehicle.Batteries.Select(battery => new DealerChallanBatteryDto(
+                battery.SerialNo,
+                battery.BatteryNo,
+                battery.BatteryMake,
+                battery.Capacity,
+                battery.ChemicalType)).ToArray(),
+            MapComponents(vehicle.Motors),
+            MapComponents(vehicle.Chargers),
+            MapComponents(vehicle.Controllers),
+            MapComponents(vehicle.Converters),
+            ToBusinessDate(vehicle.InsuranceDate),
+            vehicle.PolicyNo,
+            ToBusinessDate(vehicle.PolicyExpiryDate),
+            vehicle.InsuranceCompany);
+
+    private static DealerChallanSnapshotDto ToDealerChallanSnapshot(
+        DealerMaster dealer,
+        VehicleDetailsViewModel vehicle,
+        SupportTicketWorkflowItem item)
+    {
+        var vehicleDto = ToDealerChallanVehicleDto(vehicle);
+        return new DealerChallanSnapshotDto(
+            dealer.Dealercode,
+            dealer.Compname,
+            vehicleDto.ChassisNo,
+            vehicleDto.RegistrationNo,
+            vehicleDto.EngineNo,
+            vehicleDto.SaleDate,
+            vehicleDto.ModelName,
+            vehicleDto.ColorName,
+            vehicleDto.Batteries,
+            vehicleDto.Motors,
+            vehicleDto.Chargers,
+            vehicleDto.Controllers,
+            vehicleDto.Converters,
+            vehicleDto.InsuranceDate,
+            vehicleDto.PolicyNo,
+            vehicleDto.PolicyExpiryDate,
+            vehicleDto.InsuranceCompany,
+            item.GroupId,
+            item.GroupName,
+            item.ItemCode,
+            item.ItemDescription);
+    }
+
+    private static IReadOnlyList<DealerChallanComponentDto> MapComponents(
+        IEnumerable<ComponentViewModel> components) =>
+        components.Select(component =>
+            new DealerChallanComponentDto(component.SerialNo, component.ComponentNo)).ToArray();
+
+    private static DateTimeOffset? ToBusinessDate(DateTime? date) =>
+        date.HasValue
+            ? new DateTimeOffset(
+                DateTime.SpecifyKind(date.Value, DateTimeKind.Unspecified),
+                TimeSpan.FromMinutes(330))
+            : null;
+
     private SupportTicketDto Map(SupportTicketViewData view)
     {
         var ticket = view.Ticket;
@@ -1553,7 +2018,12 @@ public sealed class SupportTicketService(
             view.HasUnreadUpdates,
             view.UnreadActivityCount,
             ticket.CreatedAt,
-            ticket.UpdatedAt);
+            ticket.UpdatedAt,
+            view.DealerChallanSnapshotJson is null
+                ? null
+                : JsonSerializer.Deserialize<DealerChallanSnapshotDto>(view.DealerChallanSnapshotJson)
+                  ?? throw new InvalidOperationException(
+                      $"Dealer Challan snapshot for ticket {ticket.Id} could not be deserialized."));
     }
 
     private static string? GetLatestActivitySummary(SupportTicketHistory? activity)
