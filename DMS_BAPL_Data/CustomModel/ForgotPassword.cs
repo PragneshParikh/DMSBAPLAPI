@@ -1,13 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace DMS_BAPL_Data.CustomModel
+﻿namespace DMS_BAPL_Data.CustomModel
 {
     public class ForgotPassword
     {
-        public string Email { get; set; }
+        public string? AccountIdentifier { get; set; }
+        public string? Email { get; set; }
     }
 }
