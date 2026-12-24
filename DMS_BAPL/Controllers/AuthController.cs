@@ -382,7 +382,7 @@
 
 //                var encodedToken = HttpUtility.UrlEncode(token);
 
-//                string baseUrl = _env.IsDevelopment() ? "http://localhost:4200" : "https://yourdomain.com";
+//                string baseUrl = _configuration["SupportTickets:PortalBaseUrl"] ?? "http://localhost:4200";
 
 //                var resetLink = $"{baseUrl}/reset-password?email={model.Email}&token={encodedToken}";
 
@@ -1290,46 +1290,84 @@ namespace DMS_BAPL_Api.Controllers
         }
 
         /// <summary>
-        /// Initiates the password reset process for a user.
-        /// If the provided email exists, generates a password reset token,
-        /// creates a reset link, and sends it to the user's email.
+        /// Sends a password reset link only when the submitted email matches
+        /// the email registered to the identified user.
         /// </summary>
-        /// <param name="model">ForgotPassword model containing the user's email.</param>
-        /// <returns>
-        /// 200 OK if the reset link is sent successfully or if the email does not exist (to avoid exposing user info),
-        /// 500 Internal Server Error if an exception occurs while processing.
-        /// </returns>
+        /// <param name="model">ForgotPassword model containing the username and email.</param>
+        /// <returns>200 OK after sending the link, or 400 when the username/email pair is invalid.</returns>
         [HttpPost("forgot-password")]
         [AllowAnonymous]
         [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> ForgotPassword(ForgotPassword model)
         {
             try
             {
-                var user = await _userManager.FindByEmailAsync(model.Email);
+                var username = model?.AccountIdentifier?.Trim();
+                var submittedEmail = model?.Email?.Trim();
+                if (string.IsNullOrWhiteSpace(username) ||
+                    string.IsNullOrWhiteSpace(submittedEmail) ||
+                    !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(submittedEmail))
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        message = "Please enter your username and a valid email address."
+                    });
+                }
 
-                if (user == null)
-                    return Ok();
+                var user = await _userManager.FindByNameAsync(username)
+                           ?? await _userManager.FindByEmailAsync(username);
+                var registeredEmail = user?.Email?.Trim();
+
+                if (user is null ||
+                    string.IsNullOrWhiteSpace(registeredEmail) ||
+                    !string.Equals(
+                        submittedEmail,
+                        registeredEmail,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        message = "Invalid username or email. Please enter the email linked to your username."
+                    });
+                }
 
                 var token = await _userManager.GeneratePasswordResetTokenAsync(user);
 
-                var encodedToken = HttpUtility.UrlEncode(token);
+                var portalBaseUrl = _configuration["SupportTickets:PortalBaseUrl"];
+                if (string.IsNullOrWhiteSpace(portalBaseUrl) && _env.IsDevelopment())
+                    portalBaseUrl = "http://localhost:4200";
 
-                string baseUrl = _env.IsDevelopment() ? "http://localhost:4200" : "https://yourdomain.com";
+                if (!Uri.TryCreate(portalBaseUrl, UriKind.Absolute, out var portalUri) ||
+                    (portalUri.Scheme != Uri.UriSchemeHttp && portalUri.Scheme != Uri.UriSchemeHttps))
+                {
+                    _logger.LogError(
+                        "Password reset email link unavailable. Configure SupportTickets:PortalBaseUrl with the Angular app URL.");
+                    throw new InvalidOperationException(
+                        "SupportTickets:PortalBaseUrl must contain the absolute Angular app URL.");
+                }
 
-                var resetLink = $"{baseUrl}/reset-password?email={model.Email}&token={encodedToken}";
+                var portalRoot = portalUri.GetLeftPart(UriPartial.Authority) +
+                                 portalUri.AbsolutePath.TrimEnd('/');
+                var resetLink = $"{portalRoot}/reset-password?email={Uri.EscapeDataString(registeredEmail)}&token={Uri.EscapeDataString(token)}";
 
                 var body = $@"
                                 <p>Click the link below to reset your password:</p>
                                 <p><a href='{resetLink}'>Reset Password</a></p>
                             ";
 
-                await _emailService.SendEmailAsync(model.Email,
+                await _emailService.SendEmailAsync(registeredEmail,
                         "Reset Password",
                     body);
 
-                return Ok(new { success = true, message = "Password reset link sent." });
+                return Ok(new
+                {
+                    success = true,
+                    message = "Password reset link has been sent to your registered email."
+                });
             }
             catch (Exception)
             {
@@ -1357,20 +1395,67 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var user = await _userManager.FindByEmailAsync(model.Email);
+                if (!string.Equals(model.Password, model.ConfirmPassword, StringComparison.Ordinal))
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        code = "PasswordMismatch",
+                        field = "ConfirmPassword",
+                        message = "Invalid: New password and Confirm password do not match."
+                    });
+                }
+
+                var user = await _userManager.FindByEmailAsync(model.Email.Trim());
 
                 if (user == null)
-                    return BadRequest(new { success = false, message = "Invalid request: user not found." });
+                    return BadRequest(new
+                    {
+                        success = false,
+                        code = "InvalidResetRequest",
+                        message = "The password reset link is invalid or expired."
+                    });
+
+                var tokenIsValid = await _userManager.VerifyUserTokenAsync(
+                    user,
+                    _userManager.Options.Tokens.PasswordResetTokenProvider,
+                    UserManager<ApplicationUser>.ResetPasswordTokenPurpose,
+                    model.Token);
+
+                if (!tokenIsValid)
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        code = "InvalidResetRequest",
+                        message = "The password reset link is invalid or expired."
+                    });
+                }
+
+                if (await _userManager.CheckPasswordAsync(user, model.Password))
+                {
+                    return BadRequest(new
+                    {
+                        success = false,
+                        code = "PasswordAlreadyUsed",
+                        field = "Password",
+                        message = "Password already taken, try a new one."
+                    });
+                }
 
                 var result = await _userManager.ResetPasswordAsync(user, model.Token, model.Password);
 
                 if (!result.Succeeded)
                 {
                     var errors = string.Join(", ", result.Errors.Select(e => e.Description));
-                    return BadRequest(new { success = false, message = "Password reset failed", errors });
+                    return BadRequest(new { success = false, message = errors, errors });
                 }
 
-                return Ok(new { success = true, message = "Password reset successful" });
+                return Ok(new
+                {
+                    success = true,
+                    message = "Password updated successfully. You can now log in with your new password."
+                });
             }
             catch (Exception)
             {
