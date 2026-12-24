@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using DMS_BAPL_Data.Helpers;
+using DMS_BAPL_Data.Services.JobCardServiceHistoryImportService;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
@@ -39,10 +40,38 @@ public sealed class ServiceReminderService : IServiceReminderService
         ValidateQuery(query);
         var (dealerSql, dealerParams) = DealerFilter(dealerCode, "r.DealerCode");
         var (saleDealerSql, saleDealerParams) = DealerFilter(dealerCode, "source.DealerCode", "saleDealer");
-        var chassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND r.ChassisNo = @chassisNo ";
-        var saleChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND source.ChassisNo = @chassisNo ";
-        var cte = $"""
-            WITH LatestScheduleDates AS
+        var chassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND r.ChassisNo = @chassisNo";
+        var saleChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND source.ChassisNo = @chassisNo";
+        var sql = $"""
+            DECLARE @minDays int;
+            DECLARE @maxDays int;
+            SELECT @minDays = MIN(DaysFrom), @maxDays = MAX(DaysFrom)
+            FROM dbo.ModelwiseServiceSchedule
+            WHERE Seqno IS NOT NULL;
+
+            CREATE TABLE #Candidates
+            (
+                SourceType tinyint NOT NULL,
+                SourceKey char(64) NULL,
+                SourceId int NULL,
+                ScheduleId int NULL,
+                DealerCode nvarchar(100) NULL,
+                ChassisNo nvarchar(100) NULL,
+                Sequence int NOT NULL,
+                DueDate date NOT NULL
+            );
+
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, ScheduleId, DealerCode, ChassisNo, Sequence, DueDate)
+            SELECT 0, r.SourceKey, NULL, NULL, r.DealerCode, r.ChassisNo, r.Sequence, r.DueDate
+            FROM {Table} r
+            WHERE r.DueDate >= @fromDate
+              AND r.DueDate < @toDate
+              AND r.DueDate < @cutoverDate
+              {chassisSql}
+              {dealerSql};
+
+            ;WITH LatestScheduleDates AS
             (
                 SELECT OemmodelId, MAX(EffectiveDate) AS EffectiveDate
                 FROM dbo.ModelwiseServiceSchedule
@@ -50,7 +79,7 @@ public sealed class ServiceReminderService : IServiceReminderService
             ),
             LatestSchedules AS
             (
-                SELECT sch.*,
+                SELECT sch.Id, sch.OemmodelId, sch.Seqno, sch.DaysFrom, sch.ServiceHead, sch.ServiceType,
                        ROW_NUMBER() OVER
                        (
                            PARTITION BY sch.OemmodelId, sch.Seqno
@@ -65,114 +94,94 @@ public sealed class ServiceReminderService : IServiceReminderService
                        OR (sch.EffectiveDate IS NULL AND latest.EffectiveDate IS NULL)
                    )
                 WHERE sch.Seqno IS NOT NULL
-            ),
-            LegacyScheduledReminders AS
-            (
-                SELECT
-                    sale.DealerCode,
-                    COALESCE(sale.DealerName, sale.DealerCode) AS DealerName,
-                    CAST(NULL AS nvarchar(100)) AS Zone,
-                    sale.State,
-                    sale.City,
-                    sale.ChassisNo,
-                    sale.InvoiceDate,
-                    sale.SoldTo AS CustomerName,
-                    sale.CusMob AS MobileNo,
-                    sale.PartyEmail AS Email,
-                    COALESCE(NULLIF(sale.Address1, N''), sale.Address2) AS Address,
-                    sh.ServiceHeadName AS ServiceHead,
-                    st.ServiceTypeName AS ServiceType,
-                    sch.Seqno AS Sequence,
-                    CAST(DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) AS date) AS DueDate,
-                    CAST(NULL AS date) AS ServiceDate,
-                    CASE
-                        WHEN DATEADD(DAY, sch.DaysFrom + 15, CAST(sale.InvoiceDate AS date)) < CAST(GETDATE() AS date) THEN N'Lapsed'
-                        ELSE N'Upcoming'
-                    END AS Status,
-                    sale.DealerName AS ServicingDealer,
-                    CAST(NULL AS decimal(18, 2)) AS OdoReading,
-                    CAST(NULL AS date) AS LastDmsServiceDate
-                FROM
-                (
-                    SELECT source.*,
-                           ROW_NUMBER() OVER
-                           (
-                               PARTITION BY UPPER(LTRIM(RTRIM(source.ChassisNo)))
-                               ORDER BY source.InvoiceDate DESC, source.Id DESC
-                           ) AS SaleRow
-                    FROM dbo.DMS_VehicleSales source
-                    WHERE source.ChassisNo IS NOT NULL
-                      AND source.InvoiceDate IS NOT NULL
-                      AND source.InvoiceDate < @cutoverDate
-                      {saleChassisSql}
-                      {saleDealerSql}
-                ) sale
-                INNER JOIN dbo.OemmodelMaster om
-                    ON UPPER(LTRIM(RTRIM(om.ModelName))) = UPPER(LTRIM(RTRIM(sale.OEMModel)))
-                INNER JOIN LatestSchedules sch
-                    ON sch.OemmodelId = om.Id
-                   AND sch.SequenceRow = 1
-                INNER JOIN dbo.ServiceHead sh ON sh.Id = sch.ServiceHead
-                INNER JOIN dbo.ServiceType st ON st.Id = sch.ServiceType
-                WHERE sale.SaleRow = 1
-                  AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @fromDate
-                  AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @toDate
-                  AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @cutoverDate
-                  AND NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM {Table} imported
-                      WHERE imported.ChassisNo = sale.ChassisNo
-                        AND imported.Sequence = sch.Seqno
-                  )
-            ),
-            AllReminders AS
-            (
-                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                       Status, ServicingDealer, OdoReading, CAST(NULL AS date) AS LastDmsServiceDate,
-                       CAST(0 AS bit) AS IsGenerated
-                FROM {Table}
-                UNION ALL
-                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                       Status, ServicingDealer, OdoReading, LastDmsServiceDate, CAST(1 AS bit) AS IsGenerated
-                FROM LegacyScheduledReminders
             )
-            """;
-        var where = $"WHERE r.DueDate >= @fromDate AND r.DueDate < @toDate " +
-                    "AND r.DueDate < @cutoverDate " +
-                    chassisSql + dealerSql;
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, ScheduleId, DealerCode, ChassisNo, Sequence, DueDate)
+            SELECT 1, NULL, sale.Id, sch.Id, sale.DealerCode, sale.ChassisNo, sch.Seqno,
+                   CAST(DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) AS date)
+            FROM
+            (
+                SELECT source.Id, source.DealerCode, source.ChassisNo, source.InvoiceDate, source.OEMModel,
+                       ROW_NUMBER() OVER
+                       (
+                           PARTITION BY source.ChassisNo
+                           ORDER BY source.InvoiceDate DESC, source.Id DESC
+                       ) AS SaleRow
+                FROM dbo.DMS_VehicleSales source
+                WHERE source.ChassisNo IS NOT NULL
+                  AND source.InvoiceDate IS NOT NULL
+                  AND source.InvoiceDate >= DATEADD(DAY, -ISNULL(@maxDays, 0) - 1, @fromDate)
+                  AND source.InvoiceDate < DATEADD(DAY, -ISNULL(@minDays, 0) + 1, @toDate)
+                  AND source.InvoiceDate < @cutoverDate
+                  {saleChassisSql}
+                  {saleDealerSql}
+            ) sale
+            INNER JOIN dbo.OemmodelMaster om ON om.ModelName = sale.OEMModel
+            INNER JOIN LatestSchedules sch ON sch.OemmodelId = om.Id AND sch.SequenceRow = 1
+            WHERE sale.SaleRow = 1
+              AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @fromDate
+              AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @toDate
+              AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @cutoverDate
+              AND NOT EXISTS
+              (
+                  SELECT 1
+                  FROM {Table} imported
+                  WHERE imported.ChassisNo = sale.ChassisNo
+                    AND imported.Sequence = sch.Seqno
+              );
 
-        long total = 0;
-        var rows = new List<ServiceReminderRow>();
-        var offset = (query.Page - 1) * query.PageSize;
-        await using (var command = new SqlCommand(
-            $"""
-            {cte},
-            PagedReminders AS
+            SELECT ROW_NUMBER() OVER
+                   (ORDER BY page.DealerCode, page.ChassisNo, page.Sequence, page.DueDate) AS PageRow,
+                   page.SourceType, page.SourceKey, page.SourceId, page.ScheduleId, page.DealerCode,
+                   page.ChassisNo, page.Sequence, page.DueDate
+            INTO #Page
+            FROM
             (
-                SELECT r.*, COUNT_BIG(*) OVER() AS Total
-                FROM AllReminders r
-                {where}
-                ORDER BY r.DealerCode, r.ChassisNo, r.Sequence, r.DueDate
-                OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
-            )
-            SELECT p.DealerCode, p.DealerName, p.Zone, p.State, p.City, p.ChassisNo, p.InvoiceDate, p.CustomerName,
-                   p.MobileNo, p.Email, p.Address, p.ServiceHead, p.ServiceType, p.Sequence, p.DueDate,
-                   CASE WHEN p.IsGenerated = 1 AND completed.ServiceDate IS NOT NULL
-                        THEN completed.ServiceDate ELSE p.ServiceDate END AS ServiceDate,
-                   CASE WHEN p.IsGenerated = 1 AND completed.ServiceDate IS NOT NULL
-                        THEN N'Availed' ELSE p.Status END AS Status,
-                   CASE WHEN p.IsGenerated = 1
-                        THEN COALESCE(completed.ServicingDealer, p.ServicingDealer) ELSE p.ServicingDealer END AS ServicingDealer,
-                   CASE WHEN p.IsGenerated = 1
-                        THEN COALESCE(completed.OdoReading, p.OdoReading) ELSE p.OdoReading END AS OdoReading,
-                   p.LastDmsServiceDate,
-                   p.Total
-            FROM PagedReminders p
+                SELECT SourceType, SourceKey, SourceId, ScheduleId, DealerCode, ChassisNo, Sequence, DueDate
+                FROM #Candidates
+                ORDER BY DealerCode, ChassisNo, Sequence, DueDate
+                OFFSET @offset ROWS FETCH NEXT @fetchSize ROWS ONLY
+            ) page;
+
+            SELECT CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM #Page WHERE PageRow > @pageSize)
+                                     THEN 1 ELSE 0 END) AS HasMore;
+
+            SELECT p.DealerCode,
+                   CASE WHEN p.SourceType = 1 THEN COALESCE(sale.DealerName, sale.DealerCode)
+                        ELSE COALESCE(imported.DealerName, imported.DealerCode) END AS DealerName,
+                   CAST(NULL AS nvarchar(100)) AS Zone,
+                   CASE WHEN p.SourceType = 1 THEN sale.State ELSE imported.State END AS State,
+                   CASE WHEN p.SourceType = 1 THEN sale.City ELSE imported.City END AS City,
+                   p.ChassisNo,
+                   CASE WHEN p.SourceType = 1 THEN sale.InvoiceDate ELSE imported.InvoiceDate END AS InvoiceDate,
+                   CASE WHEN p.SourceType = 1 THEN sale.SoldTo ELSE imported.CustomerName END AS CustomerName,
+                   CASE WHEN p.SourceType = 1 THEN sale.CusMob ELSE imported.MobileNo END AS MobileNo,
+                   CASE WHEN p.SourceType = 1 THEN sale.PartyEmail ELSE imported.Email END AS Email,
+                   CASE WHEN p.SourceType = 1 THEN COALESCE(NULLIF(sale.Address1, N''), sale.Address2)
+                        ELSE imported.Address END AS Address,
+                   CASE WHEN p.SourceType = 1 THEN serviceHead.ServiceHeadName ELSE imported.ServiceHead END AS ServiceHead,
+                   CASE WHEN p.SourceType = 1 THEN serviceType.ServiceTypeName ELSE imported.ServiceType END AS ServiceType,
+                   p.Sequence,
+                   p.DueDate,
+                   CASE WHEN p.SourceType = 1 AND completed.ServiceDate IS NOT NULL
+                        THEN completed.ServiceDate ELSE imported.ServiceDate END AS ServiceDate,
+                   CASE WHEN p.SourceType = 1 AND completed.ServiceDate IS NOT NULL
+                        THEN N'Availed'
+                        WHEN p.SourceType = 1 AND DATEADD(DAY, 15, DATEADD(DAY, schedule.DaysFrom, CAST(sale.InvoiceDate AS date)))
+                             < CAST(GETDATE() AS date) THEN N'Lapsed'
+                        WHEN p.SourceType = 1 THEN N'Upcoming'
+                        ELSE imported.Status END AS Status,
+                   CASE WHEN p.SourceType = 1
+                        THEN COALESCE(completed.ServicingDealer, sale.DealerName)
+                        ELSE imported.ServicingDealer END AS ServicingDealer,
+                   CASE WHEN p.SourceType = 1 THEN completed.OdoReading ELSE imported.OdoReading END AS OdoReading,
+                   CAST(NULL AS date) AS LastDmsServiceDate
+            FROM #Page p
+            LEFT JOIN {Table} imported ON p.SourceType = 0 AND imported.SourceKey = p.SourceKey
+            LEFT JOIN dbo.DMS_VehicleSales sale ON p.SourceType = 1 AND sale.Id = p.SourceId
+            LEFT JOIN dbo.ModelwiseServiceSchedule schedule ON schedule.Id = p.ScheduleId
+            LEFT JOIN dbo.ServiceHead serviceHead ON serviceHead.Id = schedule.ServiceHead
+            LEFT JOIN dbo.ServiceType serviceType ON serviceType.Id = schedule.ServiceType
             OUTER APPLY
             (
                 SELECT TOP (1)
@@ -180,13 +189,22 @@ public sealed class ServiceReminderService : IServiceReminderService
                     history.CompName AS ServicingDealer,
                     TRY_CONVERT(decimal(18, 2), history.KMS) AS OdoReading
                 FROM dbo.DMS_ServiceHistory history
-                WHERE p.IsGenerated = 1
+                WHERE p.SourceType = 1
                   AND history.ChassisNo = p.ChassisNo
-                  AND history.JobType = p.ServiceType
+                  AND history.JobType = serviceType.ServiceTypeName
                 ORDER BY history.JobDate DESC, history.Id DESC
             ) completed
+            WHERE p.PageRow <= @pageSize
             ORDER BY p.DealerCode, p.ChassisNo, p.Sequence, p.DueDate;
-            """, connection)
+            """;
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var rows = new List<ServiceReminderRow>();
+        var hasMore = false;
+        var offset = (query.Page - 1) * query.PageSize;
+        var fetchSize = query.PageSize + 1;
+        await using (var command = new SqlCommand(sql, connection)
         {
             CommandTimeout = 120
         })
@@ -197,32 +215,18 @@ public sealed class ServiceReminderService : IServiceReminderService
             command.Parameters.AddRange(Clone(dealerParams));
             command.Parameters.AddRange(Clone(saleDealerParams));
             command.Parameters.Add("@offset", SqlDbType.Int).Value = offset;
+            command.Parameters.Add("@fetchSize", SqlDbType.Int).Value = fetchSize;
             command.Parameters.Add("@pageSize", SqlDbType.Int).Value = query.PageSize;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("The legacy service reminder query did not return paging metadata.");
+            hasMore = reader.GetBoolean(0);
+            await reader.NextResultAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-            {
-                if (rows.Count == 0)
-                    total = reader.GetInt64(reader.GetOrdinal("Total"));
                 rows.Add(ReadRow(reader));
-            }
         }
 
-        if (rows.Count == 0 && offset > 0)
-        {
-            await using var count = new SqlCommand(
-                $"{cte} SELECT COUNT_BIG(*) FROM AllReminders r {where};", connection)
-            {
-                CommandTimeout = 120
-            };
-            AddDateParameters(count, query);
-            AddChassisParameter(count, query);
-            count.Parameters.Add("@cutoverDate", SqlDbType.Date).Value = CutoverDate;
-            count.Parameters.AddRange(Clone(dealerParams));
-            count.Parameters.AddRange(Clone(saleDealerParams));
-            total = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-        }
-
-        return new ServiceReminderPage(total, query.Page, query.PageSize, rows);
+        return new ServiceReminderPage(hasMore, query.Page, query.PageSize, rows);
     }
 
     public async Task<IReadOnlyList<string>> SearchOldChassisAsync(
@@ -302,396 +306,704 @@ public sealed class ServiceReminderService : IServiceReminderService
         ServiceReminderQuery query, string? dealerCode, CancellationToken cancellationToken)
     {
         ValidateQuery(query);
+        var status = query.Status?.Trim();
+        if (string.IsNullOrEmpty(status))
+        {
+            status = null;
+        }
+        else
+        {
+            status = status.ToUpperInvariant() switch
+            {
+                "UPCOMING" => "Upcoming",
+                "LAPSED" => "Lapsed",
+                "AVAILED" => "Availed",
+                "LEGACY CARRY-FORWARD" => "Legacy carry-forward",
+                _ => throw new ArgumentException("Choose a valid service reminder status.")
+            };
+        }
+
         var (dmsDealerSql, dmsDealerParams) = DealerFilter(dealerCode, "h.DealerCode", "dmsDealer");
         var (legacyDealerSql, legacyDealerParams) = DealerFilter(dealerCode, "r.DealerCode", "legacyDealer");
         var (legacyDmsDealerSql, legacyDmsDealerParams) = DealerFilter(dealerCode, "source.DealerCode", "legacyDmsDealer");
-        var cte = $"""
-            WITH DmsReminders AS
+        var dmsChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND c.ChassisNo = @chassisNo";
+        var legacyDmsChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND source.ChassisNo = @chassisNo";
+        var legacyChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND r.ChassisNo = @chassisNo";
+
+        var generatedCandidatesSql = $"""
+            INSERT INTO #BaseCandidates
+                (SourceType, SourceId, HeaderId, DealerCode, ChassisNo, ServiceReminderChassisNo,
+                 InvoiceDate, Sequence, DueDate, ServiceHeadId, ServiceTypeId)
+            SELECT 1, c.Id, h.Id, h.DealerCode, c.ChassisNo,
+                   UPPER(LTRIM(RTRIM(c.ChassisNo))), h.SaleDate, sch.Seqno,
+                   CAST(DATEADD(DAY, sch.DaysFrom, CAST(h.SaleDate AS date)) AS date),
+                   sch.ServiceHead, sch.ServiceType
+            FROM dbo.VehicleSaleBillHeader h
+            INNER JOIN dbo.VehicleSaleBillDetails c ON c.VehicleSaleBillId = h.Id
+            OUTER APPLY
             (
-                SELECT
-                    h.DealerCode,
-                    COALESCE(dm.Compname, h.DealerCode) AS DealerName,
-                    CAST(NULL AS nvarchar(100)) AS Zone,
-                    dm.State,
-                    dm.City,
-                    c.ChassisNo,
-                    h.SaleDate AS InvoiceDate,
-                    COALESCE(jc.CustomerName, h.CustomerName, lm.LedgerName) AS CustomerName,
-                    COALESCE(jc.CustomerMobile, lm.MobileNumber) AS MobileNo,
-                    COALESCE(jc.Email, lm.EMail) AS Email,
-                    COALESCE(jc.Address1, lm.Address) AS Address,
-                    sh.ServiceHeadName AS ServiceHead,
-                    st.ServiceTypeName AS ServiceType,
-                    sch.Seqno AS Sequence,
-                    CAST(DATEADD(DAY, sch.DaysFrom, CAST(h.SaleDate AS date)) AS date) AS DueDate,
-                    CASE WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0)
-                         THEN completed.LastJobDate ELSE CAST(NULL AS date) END AS ServiceDate,
-                    CASE
-                        WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0) THEN N'Availed'
-                        WHEN DATEADD(DAY, sch.DaysFrom, CAST(h.SaleDate AS date)) < CAST(GETDATE() AS date) THEN N'Lapsed'
-                        ELSE N'Upcoming'
-                    END AS Status,
-                    dm.Compname AS ServicingDealer,
-                    CAST(completed.MaxVehicleKms AS decimal(18, 2)) AS OdoReading,
-                    completed.LastJobDate AS LastDmsServiceDate
-                FROM dbo.VehicleSaleBillHeader h
-                INNER JOIN dbo.VehicleSaleBillDetails c ON c.VehicleSaleBillId = h.Id
-                LEFT JOIN dbo.DealerMaster dm ON dm.Dealercode = h.DealerCode
-                LEFT JOIN dbo.LedgerMaster lm ON lm.Id = h.LedgerId
-                OUTER APPLY
-                (
-                    SELECT TOP (1) cd.ItemCode
-                    FROM dbo.ChassisDetails cd
-                    WHERE cd.ChassisNo = c.ChassisNo
-                    ORDER BY cd.Id DESC
-                ) chassisItem
-                INNER JOIN dbo.ItemMaster im
-                    ON im.Itemcode = COALESCE(NULLIF(LTRIM(RTRIM(c.ItemCode)), N''),
-                                               NULLIF(LTRIM(RTRIM(chassisItem.ItemCode)), N''))
-                    OR
-                    (
-                        NULLIF(LTRIM(RTRIM(c.ItemCode)), N'') IS NULL
-                        AND NULLIF(LTRIM(RTRIM(chassisItem.ItemCode)), N'') IS NULL
-                        AND im.Itemname = c.ModelName
-                    )
-                INNER JOIN dbo.OemmodelMaster om
-                    ON UPPER(LTRIM(RTRIM(om.ModelName))) = UPPER(LTRIM(RTRIM(im.Oemmodelname)))
-                CROSS APPLY
-                (
-                    SELECT sch.*
-                    FROM dbo.ModelwiseServiceSchedule sch
-                    WHERE sch.OemmodelId = om.Id
-                      AND
+                SELECT TOP (1) cd.ItemCode
+                FROM dbo.ChassisDetails cd
+                WHERE cd.ChassisNo = c.ChassisNo
+                ORDER BY cd.Id DESC
+            ) chassisItem
+            CROSS APPLY
+            (
+                SELECT COALESCE(NULLIF(LTRIM(RTRIM(c.ItemCode)), ''),
+                                NULLIF(LTRIM(RTRIM(chassisItem.ItemCode)), '')) AS EffectiveItemCode
+            ) effectiveItem
+            OUTER APPLY
+            (
+                SELECT TOP (1) im.Oemmodelname
+                FROM dbo.ItemMaster im
+                WHERE effectiveItem.EffectiveItemCode IS NOT NULL
+                  AND im.Itemcode = effectiveItem.EffectiveItemCode
+            ) itemByCode
+            OUTER APPLY
+            (
+                SELECT TOP (1) im.Oemmodelname
+                FROM dbo.ItemMaster im
+                WHERE (effectiveItem.EffectiveItemCode IS NULL
+                       OR itemByCode.Oemmodelname IS NULL)
+                  AND im.Itemname = c.ModelName
+            ) itemByName
+            INNER JOIN dbo.OemmodelMaster om
+                ON om.ModelName = COALESCE(itemByCode.Oemmodelname, itemByName.Oemmodelname)
+            CROSS APPLY
+            (
+                SELECT sch.*
+                FROM dbo.ModelwiseServiceSchedule sch
+                WHERE sch.OemmodelId = om.Id
+                  AND sch.Seqno IS NOT NULL
+                  AND sch.DaysFrom IS NOT NULL
+                  AND
+                  (
+                      sch.EffectiveDate =
                       (
-                          sch.EffectiveDate =
+                          SELECT MAX(latest.EffectiveDate)
+                          FROM dbo.ModelwiseServiceSchedule latest
+                          WHERE latest.OemmodelId = om.Id
+                      )
+                      OR
+                      (
+                          sch.EffectiveDate IS NULL
+                          AND NOT EXISTS
                           (
-                              SELECT MAX(latest.EffectiveDate)
-                              FROM dbo.ModelwiseServiceSchedule latest
-                              WHERE latest.OemmodelId = om.Id
-                          )
-                          OR
-                          (
-                              sch.EffectiveDate IS NULL
-                              AND NOT EXISTS
-                              (
-                                  SELECT 1
-                                  FROM dbo.ModelwiseServiceSchedule dated
-                                  WHERE dated.OemmodelId = om.Id
-                                    AND dated.EffectiveDate IS NOT NULL
-                              )
+                              SELECT 1
+                              FROM dbo.ModelwiseServiceSchedule dated
+                              WHERE dated.OemmodelId = om.Id
+                                AND dated.EffectiveDate IS NOT NULL
                           )
                       )
-                      AND sch.Id =
-                      (
-                          SELECT MIN(firstSequence.Id)
-                          FROM dbo.ModelwiseServiceSchedule firstSequence
-                          WHERE firstSequence.OemmodelId = sch.OemmodelId
-                            AND firstSequence.Seqno = sch.Seqno
-                            AND
-                            (
-                                firstSequence.EffectiveDate = sch.EffectiveDate
-                                OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
-                            )
-                      )
-                ) sch
-                OUTER APPLY
-                (
-                    SELECT TOP (1)
-                           jc.CustomerName,
-                           jc.CustomerMobile,
-                           jc.Email,
-                           jc.Address1
-                    FROM dbo.JobCardHeader jh
-                    INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
-                    WHERE UPPER(LTRIM(RTRIM(jc.ChassisNo))) = UPPER(LTRIM(RTRIM(c.ChassisNo)))
-                      AND ISNULL(jh.IsDelete, 0) = 0
-                    ORDER BY jh.JobinDate DESC, jh.Id DESC
-                ) jc
-                OUTER APPLY
-                (
-                    SELECT
-                        COALESCE(MAX(r.Sequence), 0) AS LegacyCompletedCount
-                    FROM {Table} r
-                    WHERE UPPER(LTRIM(RTRIM(r.ChassisNo))) = UPPER(LTRIM(RTRIM(c.ChassisNo)))
-                      AND r.DealerCode = h.DealerCode
-                      AND r.Status = N'Availed'
-                      AND r.ServiceDate IS NOT NULL
-                ) legacyCounts
-                CROSS APPLY
-                (
-                    SELECT
-                        CASE
-                            WHEN legacyCounts.LegacyCompletedCount > completed.CountFromDms
-                            THEN legacyCounts.LegacyCompletedCount
-                            ELSE completed.CountFromDms
-                        END AS CompletedCount,
-                        completed.LastJobDate,
-                        completed.MaxVehicleKms
-                    FROM
-                    (
-                        SELECT
-                            COUNT(*) AS CountFromDms,
-                            CAST(MAX(jh.JobinDate) AS date) AS LastJobDate,
-                            MAX(jh.Vehiclekms) AS MaxVehicleKms
-                        FROM dbo.JobCardHeader jh
-                        INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
-                        WHERE UPPER(LTRIM(RTRIM(jc.ChassisNo))) = UPPER(LTRIM(RTRIM(c.ChassisNo)))
-                          AND jh.Jobtype <> 1
-                          AND ISNULL(jh.IsDelete, 0) = 0
-                    ) completed
-                ) completed
-                LEFT JOIN dbo.ServiceHead sh ON sh.Id = sch.ServiceHead
-                LEFT JOIN dbo.ServiceType st ON st.Id = sch.ServiceType
-                WHERE h.IsDeleted = 0
-                  AND h.Status = N'Invoiced'
-                  AND c.ChassisNo IS NOT NULL
-                  AND (@chassisNo IS NULL OR c.ChassisNo = @chassisNo)
-                  {dmsDealerSql}
-            ),
-            LegacyDmsReminders AS
+                  )
+                  AND sch.Id =
+                  (
+                      SELECT MIN(firstSequence.Id)
+                      FROM dbo.ModelwiseServiceSchedule firstSequence
+                      WHERE firstSequence.OemmodelId = sch.OemmodelId
+                        AND firstSequence.Seqno = sch.Seqno
+                        AND
+                        (
+                            firstSequence.EffectiveDate = sch.EffectiveDate
+                            OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
+                        )
+                  )
+            ) sch
+            WHERE h.IsDeleted = 0
+              AND h.Status = 'Invoiced'
+              AND c.ChassisNo IS NOT NULL
+              {dmsChassisSql}
+              AND h.SaleDate >= DATEADD(DAY, -ISNULL(@maxDays, 0) - 1, @fromDate)
+              AND h.SaleDate < DATEADD(DAY, -ISNULL(@minDays, 0) + 1, @toDate)
+              AND DATEADD(DAY, sch.DaysFrom, CAST(h.SaleDate AS date)) >= @fromDate
+              AND DATEADD(DAY, sch.DaysFrom, CAST(h.SaleDate AS date)) < @toDate
+              {dmsDealerSql};
+
+            ;WITH CandidateSales AS
             (
-                SELECT
-                    sale.DealerCode,
-                    COALESCE(sale.DealerName, sale.DealerCode) AS DealerName,
-                    CAST(NULL AS nvarchar(100)) AS Zone,
-                    sale.State,
-                    sale.City,
-                    sale.ChassisNo,
-                    sale.InvoiceDate,
-                    sale.SoldTo AS CustomerName,
-                    sale.CusMob AS MobileNo,
-                    sale.PartyEmail AS Email,
-                    COALESCE(NULLIF(sale.Address1, N''), sale.Address2) AS Address,
-                    sh.ServiceHeadName AS ServiceHead,
-                    st.ServiceTypeName AS ServiceType,
-                    sch.Seqno AS Sequence,
-                    CAST(DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) AS date) AS DueDate,
-                    CASE WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0)
-                         THEN completed.LastJobDate ELSE CAST(NULL AS date) END AS ServiceDate,
-                    CASE
-                        WHEN sch.Seqno <= COALESCE(completed.CompletedCount, 0) THEN N'Availed'
-                        WHEN DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < CAST(GETDATE() AS date) THEN N'Lapsed'
-                        ELSE N'Upcoming'
-                    END AS Status,
-                    sale.DealerName AS ServicingDealer,
-                    CAST(completed.MaxVehicleKms AS decimal(18, 2)) AS OdoReading,
-                    completed.LastJobDate AS LastDmsServiceDate
-                FROM
-                (
-                    SELECT source.*,
-                           ROW_NUMBER() OVER
-                           (
-                               PARTITION BY UPPER(LTRIM(RTRIM(source.ChassisNo)))
-                               ORDER BY source.InvoiceDate DESC, source.Id DESC
-                           ) AS SaleRow
-                    FROM dbo.DMS_VehicleSales source
-                    WHERE source.ChassisNo IS NOT NULL
-                      AND source.InvoiceDate IS NOT NULL
-                      AND (@chassisNo IS NULL OR source.ChassisNo = @chassisNo)
-                      {legacyDmsDealerSql}
-                ) sale
-                INNER JOIN dbo.OemmodelMaster om
-                    ON UPPER(LTRIM(RTRIM(om.ModelName))) = UPPER(LTRIM(RTRIM(sale.OEMModel)))
-                CROSS APPLY
-                (
-                    SELECT sch.*
-                    FROM dbo.ModelwiseServiceSchedule sch
-                    WHERE sch.OemmodelId = om.Id
-                      AND
-                      (
-                          sch.EffectiveDate =
-                          (
-                              SELECT MAX(latest.EffectiveDate)
-                              FROM dbo.ModelwiseServiceSchedule latest
-                              WHERE latest.OemmodelId = om.Id
-                          )
-                          OR
-                          (
-                              sch.EffectiveDate IS NULL
-                              AND NOT EXISTS
-                              (
-                                  SELECT 1
-                                  FROM dbo.ModelwiseServiceSchedule dated
-                                  WHERE dated.OemmodelId = om.Id
-                                    AND dated.EffectiveDate IS NOT NULL
-                              )
-                          )
-                      )
-                      AND sch.Id =
-                      (
-                          SELECT MIN(firstSequence.Id)
-                          FROM dbo.ModelwiseServiceSchedule firstSequence
-                          WHERE firstSequence.OemmodelId = sch.OemmodelId
-                            AND firstSequence.Seqno = sch.Seqno
-                            AND
-                            (
-                                firstSequence.EffectiveDate = sch.EffectiveDate
-                                OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
-                            )
-                      )
-                ) sch
-                OUTER APPLY
-                (
-                    SELECT COALESCE(MAX(r.Sequence), 0) AS LegacyCompletedCount
-                    FROM {Table} r
-                    WHERE UPPER(LTRIM(RTRIM(r.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
-                      AND r.DealerCode = sale.DealerCode
-                      AND r.Status = N'Availed'
-                      AND r.ServiceDate IS NOT NULL
-                ) legacyCounts
-                CROSS APPLY
-                (
-                    SELECT
-                        CASE WHEN legacyCounts.LegacyCompletedCount > completed.CountFromDms
-                             THEN legacyCounts.LegacyCompletedCount ELSE completed.CountFromDms END AS CompletedCount,
-                        completed.LastJobDate,
-                        completed.MaxVehicleKms
-                    FROM
-                    (
-                        SELECT
-                            COUNT(*) AS CountFromDms,
-                            CAST(MAX(jh.JobinDate) AS date) AS LastJobDate,
-                            MAX(jh.Vehiclekms) AS MaxVehicleKms
-                        FROM dbo.JobCardHeader jh
-                        INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
-                        WHERE UPPER(LTRIM(RTRIM(jc.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
-                          AND jh.Jobtype <> 1
-                          AND ISNULL(jh.IsDelete, 0) = 0
-                    ) completed
-                ) completed
-                LEFT JOIN dbo.ServiceHead sh ON sh.Id = sch.ServiceHead
-                LEFT JOIN dbo.ServiceType st ON st.Id = sch.ServiceType
-                WHERE sale.SaleRow = 1
-                  AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @cutoverDate
-                  AND NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM dbo.VehicleSaleBillHeader h
-                      INNER JOIN dbo.VehicleSaleBillDetails d ON d.VehicleSaleBillId = h.Id
-                      WHERE h.IsDeleted = 0
-                        AND h.Status = N'Invoiced'
-                        AND UPPER(LTRIM(RTRIM(d.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
-                  )
-                  AND NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM {Table} imported
-                      WHERE UPPER(LTRIM(RTRIM(imported.ChassisNo))) = UPPER(LTRIM(RTRIM(sale.ChassisNo)))
-                        AND imported.DealerCode = sale.DealerCode
-                        AND imported.Sequence = sch.Seqno
-                        AND imported.DueDate >= @cutoverDate
-                        AND imported.Status <> N'Availed'
-                  )
-            ),
-            LegacyReminders AS
-            (
-                SELECT
-                    r.DealerCode,
-                    COALESCE(r.DealerName, r.DealerCode) AS DealerName,
-                    r.Zone,
-                    r.State,
-                    r.City,
-                    r.ChassisNo,
-                    r.InvoiceDate,
-                    r.CustomerName,
-                    r.MobileNo,
-                    r.Email,
-                    r.Address,
-                    r.ServiceHead,
-                    r.ServiceType,
-                    r.Sequence,
-                    r.DueDate,
-                    r.ServiceDate,
-                    N'Legacy carry-forward' AS Status,
-                    r.ServicingDealer,
-                    r.OdoReading,
-                    CAST(NULL AS date) AS LastDmsServiceDate
-                FROM {Table} r
-                WHERE r.DueDate >= @cutoverDate
-                  AND r.Status <> N'Availed'
-                  AND (@chassisNo IS NULL OR r.ChassisNo = @chassisNo)
-                  AND NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM dbo.VehicleSaleBillHeader h
-                      INNER JOIN dbo.VehicleSaleBillDetails d ON d.VehicleSaleBillId = h.Id
-                      WHERE h.IsDeleted = 0
-                        AND UPPER(LTRIM(RTRIM(d.ChassisNo))) = UPPER(LTRIM(RTRIM(r.ChassisNo)))
-                        AND h.DealerCode = r.DealerCode
-                  )
-                  AND NOT EXISTS
-                  (
-                      SELECT 1
-                      FROM dbo.JobCardHeader newer
-                      INNER JOIN dbo.JobCardCustomer newerCustomer ON newerCustomer.JobCardHeaderId = newer.Id
-                      WHERE newer.JobinDate >= @cutoverDate
-                        AND ISNULL(newer.IsDelete, 0) = 0
-                        AND newer.Jobtype <> 1
-                        AND newer.DealerCode = r.DealerCode
-                        AND UPPER(LTRIM(RTRIM(newerCustomer.ChassisNo))) = UPPER(LTRIM(RTRIM(r.ChassisNo)))
-                  )
-                  {legacyDealerSql}
-            ),
-            AllReminders AS
-            (
-                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                       Status, ServicingDealer, OdoReading, LastDmsServiceDate
-                FROM DmsReminders
-                UNION ALL
-                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                       Status, ServicingDealer, OdoReading, LastDmsServiceDate
-                FROM LegacyDmsReminders
-                UNION ALL
-                SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                       MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                       Status, ServicingDealer, OdoReading, LastDmsServiceDate
-                FROM LegacyReminders
+                SELECT source.Id, source.DealerCode, source.ChassisNo, source.InvoiceDate, source.OEMModel,
+                       UPPER(LTRIM(RTRIM(source.ChassisNo))) AS ServiceReminderChassisNo,
+                       ROW_NUMBER() OVER
+                       (
+                           PARTITION BY UPPER(LTRIM(RTRIM(source.ChassisNo)))
+                           ORDER BY source.InvoiceDate DESC, source.Id DESC
+                       ) AS SaleRow
+                FROM dbo.DMS_VehicleSales source
+                WHERE source.ChassisNo IS NOT NULL
+                  AND source.InvoiceDate IS NOT NULL
+                  AND source.InvoiceDate >= DATEADD(DAY, -ISNULL(@maxDays, 0) - 1, @fromDate)
+                  AND source.InvoiceDate < DATEADD(DAY, -ISNULL(@minDays, 0) + 1, @toDate)
+                  {legacyDmsChassisSql}
+                  {legacyDmsDealerSql}
             )
+            INSERT INTO #BaseCandidates
+                (SourceType, SourceId, HeaderId, DealerCode, ChassisNo, ServiceReminderChassisNo,
+                 InvoiceDate, Sequence, DueDate, ServiceHeadId, ServiceTypeId)
+            SELECT CASE WHEN DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @cutoverDate
+                        THEN 2 ELSE 4 END,
+                   sale.Id, NULL, sale.DealerCode, sale.ChassisNo,
+                   sale.ServiceReminderChassisNo, sale.InvoiceDate, sch.Seqno,
+                   CAST(DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) AS date),
+                   sch.ServiceHead, sch.ServiceType
+            FROM CandidateSales sale
+            INNER JOIN dbo.OemmodelMaster om ON om.ModelName = sale.OEMModel
+            CROSS APPLY
+            (
+                SELECT sch.*
+                FROM dbo.ModelwiseServiceSchedule sch
+                WHERE sch.OemmodelId = om.Id
+                  AND sch.Seqno IS NOT NULL
+                  AND sch.DaysFrom IS NOT NULL
+                  AND
+                  (
+                      sch.EffectiveDate =
+                      (
+                          SELECT MAX(latest.EffectiveDate)
+                          FROM dbo.ModelwiseServiceSchedule latest
+                          WHERE latest.OemmodelId = om.Id
+                      )
+                      OR
+                      (
+                          sch.EffectiveDate IS NULL
+                          AND NOT EXISTS
+                          (
+                              SELECT 1
+                              FROM dbo.ModelwiseServiceSchedule dated
+                              WHERE dated.OemmodelId = om.Id
+                                AND dated.EffectiveDate IS NOT NULL
+                          )
+                      )
+                  )
+                  AND sch.Id =
+                  (
+                      SELECT MIN(firstSequence.Id)
+                      FROM dbo.ModelwiseServiceSchedule firstSequence
+                      WHERE firstSequence.OemmodelId = sch.OemmodelId
+                        AND firstSequence.Seqno = sch.Seqno
+                        AND
+                        (
+                            firstSequence.EffectiveDate = sch.EffectiveDate
+                            OR (firstSequence.EffectiveDate IS NULL AND sch.EffectiveDate IS NULL)
+                        )
+                  )
+            ) sch
+            WHERE sale.SaleRow = 1
+              AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @fromDate
+              AND DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @toDate
+              AND
+              (
+                  (
+                      DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) >= @cutoverDate
+                      AND NOT EXISTS
+                      (
+                          SELECT 1
+                          FROM dbo.VehicleSaleBillHeader h
+                          INNER JOIN dbo.VehicleSaleBillDetails d ON d.VehicleSaleBillId = h.Id
+                          WHERE h.IsDeleted = 0
+                            AND h.Status = 'Invoiced'
+                            AND d.ServiceReminderChassisNo = sale.ServiceReminderChassisNo
+                      )
+                      AND NOT EXISTS
+                      (
+                          SELECT 1
+                          FROM {Table} imported
+                          WHERE imported.ServiceReminderChassisNo = sale.ServiceReminderChassisNo
+                            AND imported.DealerCode = sale.DealerCode
+                            AND imported.Sequence = sch.Seqno
+                            AND imported.DueDate >= @cutoverDate
+                            AND imported.Status <> N'Availed'
+                      )
+                  )
+                  OR
+                  (
+                      DATEADD(DAY, sch.DaysFrom, CAST(sale.InvoiceDate AS date)) < @cutoverDate
+                      AND sale.InvoiceDate < @cutoverDate
+                      AND NOT EXISTS
+                      (
+                          SELECT 1
+                          FROM {Table} imported
+                          WHERE imported.ServiceReminderChassisNo = sale.ServiceReminderChassisNo
+                            AND imported.Sequence = sch.Seqno
+                      )
+                  )
+              );
             """;
-        var where = "WHERE DueDate >= @fromDate AND DueDate < @toDate";
+
+        var oldDmsCandidateSql = status is null or "Legacy carry-forward" ? """
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT 4, NULL, b.SourceId, NULL, b.DealerCode, b.ChassisNo,
+                   b.ServiceReminderChassisNo, b.InvoiceDate, b.Sequence, b.DueDate,
+                   N'Upcoming', NULL, NULL, NULL, b.ServiceHeadId, b.ServiceTypeId
+            FROM #BaseCandidates b
+            WHERE b.SourceType = 4;
+            """ : """
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT 4, NULL, b.SourceId, NULL, b.DealerCode, b.ChassisNo,
+                   b.ServiceReminderChassisNo, b.InvoiceDate, b.Sequence, b.DueDate,
+                   CASE WHEN completed.ServiceDate IS NOT NULL THEN N'Availed'
+                        WHEN DATEADD(DAY, 15, b.DueDate) < CAST(GETDATE() AS date) THEN N'Lapsed'
+                        ELSE N'Upcoming' END,
+                   completed.ServiceDate, NULL, completed.OdoReading,
+                   b.ServiceHeadId, b.ServiceTypeId
+            FROM #BaseCandidates b
+            LEFT JOIN dbo.ServiceType serviceType ON serviceType.Id = b.ServiceTypeId
+            OUTER APPLY
+            (
+                SELECT TOP (1)
+                    CAST(history.JobDate AS date) AS ServiceDate,
+                    TRY_CONVERT(decimal(18, 2), history.KMS) AS OdoReading
+                FROM dbo.DMS_ServiceHistory history
+                WHERE history.ChassisNo = b.ChassisNo
+                  AND history.JobType = serviceType.ServiceTypeName
+                ORDER BY history.JobDate DESC, history.Id DESC
+            ) completed
+            WHERE b.SourceType = 4;
+            """;
+
+        // Legacy-only queries still materialize current keys so they suppress duplicate archive rows.
+        var progressSql = status == "Legacy carry-forward" ? """
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT b.SourceType, NULL, b.SourceId, b.HeaderId, b.DealerCode, b.ChassisNo,
+                   b.ServiceReminderChassisNo, b.InvoiceDate, b.Sequence, b.DueDate,
+                   N'Upcoming', NULL, NULL, NULL, b.ServiceHeadId, b.ServiceTypeId
+            FROM #BaseCandidates b;
+            """ : $"""
+            SELECT DISTINCT DealerCode, ServiceReminderChassisNo
+            INTO #CandidateKeys
+            FROM #BaseCandidates
+            WHERE SourceType IN (1, 2);
+            CREATE UNIQUE CLUSTERED INDEX IX_CandidateKeys ON #CandidateKeys (DealerCode, ServiceReminderChassisNo);
+
+            SELECT chassis.ServiceReminderChassisNo,
+                   COUNT(jh.Id) AS DmsCompletedCount,
+                   CAST(MAX(jh.JobinDate) AS date) AS LastJobDate,
+                   MAX(jh.Vehiclekms) AS MaxVehicleKms
+            INTO #DmsProgress
+            FROM (SELECT DISTINCT ServiceReminderChassisNo FROM #CandidateKeys) chassis
+            LEFT JOIN dbo.JobCardCustomer jc
+                ON jc.ServiceReminderChassisNo = chassis.ServiceReminderChassisNo
+            LEFT JOIN dbo.JobCardHeader jh
+                ON jh.Id = jc.JobCardHeaderId
+               AND jh.Jobtype <> 1
+               AND ISNULL(jh.IsDelete, 0) = 0
+            GROUP BY chassis.ServiceReminderChassisNo;
+
+            SELECT keys.DealerCode,
+                   keys.ServiceReminderChassisNo,
+                   CASE WHEN COALESCE(legacy.LegacyCompletedCount, 0) > COALESCE(dms.DmsCompletedCount, 0)
+                        THEN COALESCE(legacy.LegacyCompletedCount, 0)
+                        ELSE COALESCE(dms.DmsCompletedCount, 0) END AS CompletedCount,
+                   dms.LastJobDate,
+                   dms.MaxVehicleKms
+            INTO #Progress
+            FROM #CandidateKeys keys
+            LEFT JOIN #DmsProgress dms
+                ON dms.ServiceReminderChassisNo = keys.ServiceReminderChassisNo
+            OUTER APPLY
+            (
+                SELECT MAX(r.Sequence) AS LegacyCompletedCount
+                FROM dbo.DMS_OldServiceReminder r
+                WHERE r.ServiceReminderChassisNo = keys.ServiceReminderChassisNo
+                  AND r.DealerCode = keys.DealerCode
+                  AND r.Status = N'Availed'
+                  AND r.ServiceDate IS NOT NULL
+            ) legacy;
+
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT b.SourceType, NULL, b.SourceId, b.HeaderId, b.DealerCode, b.ChassisNo,
+                   b.ServiceReminderChassisNo, b.InvoiceDate, b.Sequence, b.DueDate,
+                   CASE WHEN b.Sequence <= p.CompletedCount THEN N'Availed'
+                        WHEN b.DueDate < CAST(GETDATE() AS date) THEN N'Lapsed'
+                        ELSE N'Upcoming' END,
+                   CASE WHEN b.Sequence <= p.CompletedCount THEN p.LastJobDate ELSE NULL END,
+                   p.LastJobDate,
+                   CAST(p.MaxVehicleKms AS decimal(18, 2)),
+                   b.ServiceHeadId, b.ServiceTypeId
+            FROM #BaseCandidates b
+            INNER JOIN #Progress p
+                ON p.ServiceReminderChassisNo = b.ServiceReminderChassisNo
+               AND (p.DealerCode = b.DealerCode OR (p.DealerCode IS NULL AND b.DealerCode IS NULL))
+            WHERE b.SourceType IN (1, 2);
+            {oldDmsCandidateSql}
+            """;
+
+        var legacyCandidatesSql = status is null or "Legacy carry-forward" ? $"""
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT 3, r.SourceKey, NULL, NULL, r.DealerCode, r.ChassisNo,
+                   r.ServiceReminderChassisNo, r.InvoiceDate, r.Sequence, r.DueDate,
+                   N'Legacy carry-forward', r.ServiceDate, NULL, r.OdoReading, NULL, NULL
+            FROM {Table} r
+            WHERE r.DueDate >= @cutoverDate
+              AND r.DueDate >= @fromDate
+              AND r.DueDate < @toDate
+              AND r.Status <> N'Availed'
+              {legacyChassisSql}
+              {legacyDealerSql}
+              AND NOT EXISTS
+              (
+                  SELECT 1
+                  FROM dbo.VehicleSaleBillHeader h
+                  INNER JOIN dbo.VehicleSaleBillDetails d ON d.VehicleSaleBillId = h.Id
+                  WHERE h.IsDeleted = 0
+                    AND d.ServiceReminderChassisNo = r.ServiceReminderChassisNo
+                    AND h.DealerCode = r.DealerCode
+              )
+              AND NOT EXISTS
+              (
+                  SELECT 1
+                  FROM dbo.JobCardHeader newer
+                  INNER JOIN dbo.JobCardCustomer newerCustomer ON newerCustomer.JobCardHeaderId = newer.Id
+                  WHERE newer.JobinDate >= @cutoverDate
+                    AND ISNULL(newer.IsDelete, 0) = 0
+                    AND newer.Jobtype <> 1
+                    AND newer.DealerCode = r.DealerCode
+                    AND newerCustomer.ServiceReminderChassisNo = r.ServiceReminderChassisNo
+              );
+            """ : "";
+
+        var oldImportedCandidatesSql = $"""
+            INSERT INTO #Candidates
+                (SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                 ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                 ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId)
+            SELECT 5, r.SourceKey, NULL, NULL, r.DealerCode, r.ChassisNo,
+                   r.ServiceReminderChassisNo, r.InvoiceDate, r.Sequence, r.DueDate, r.Status,
+                   r.ServiceDate, NULL, r.OdoReading, NULL, NULL
+            FROM {Table} r
+            WHERE r.DueDate >= @fromDate
+              AND r.DueDate < @toDate
+              AND r.DueDate < @cutoverDate
+              {legacyChassisSql}
+              {legacyDealerSql};
+            """;
+
+        var sql = $"""
+            DECLARE @minDays int;
+            DECLARE @maxDays int;
+            SELECT @minDays = MIN(DaysFrom), @maxDays = MAX(DaysFrom)
+            FROM dbo.ModelwiseServiceSchedule
+            WHERE Seqno IS NOT NULL;
+
+            CREATE TABLE #BaseCandidates
+            (
+                SourceType tinyint NOT NULL,
+                SourceId int NOT NULL,
+                HeaderId int NULL,
+                DealerCode nvarchar(100) NULL,
+                ChassisNo nvarchar(100) NOT NULL,
+                ServiceReminderChassisNo nvarchar(100) NOT NULL,
+                InvoiceDate datetime NULL,
+                Sequence int NOT NULL,
+                DueDate date NOT NULL,
+                ServiceHeadId int NULL,
+                ServiceTypeId int NULL
+            );
+            CREATE TABLE #Candidates
+            (
+                SourceType tinyint NOT NULL,
+                SourceKey char(64) NULL,
+                SourceId int NULL,
+                HeaderId int NULL,
+                DealerCode nvarchar(100) NULL,
+                ChassisNo nvarchar(100) NOT NULL,
+                ServiceReminderChassisNo nvarchar(100) NOT NULL,
+                InvoiceDate datetime NULL,
+                Sequence int NOT NULL,
+                DueDate date NOT NULL,
+                Status nvarchar(30) NOT NULL,
+                ServiceDate date NULL,
+                LastDmsServiceDate date NULL,
+                OdoReading decimal(18, 2) NULL,
+                ServiceHeadId int NULL,
+                ServiceTypeId int NULL
+            );
+
+            {generatedCandidatesSql}
+            {progressSql}
+            {legacyCandidatesSql}
+            {oldImportedCandidatesSql}
+
+            ;WITH RankedCandidates AS
+            (
+                SELECT c.*,
+                       ROW_NUMBER() OVER
+                       (
+                           PARTITION BY c.ServiceReminderChassisNo, c.Sequence, c.DueDate
+                           ORDER BY CASE c.SourceType
+                                        WHEN 1 THEN 1
+                                        WHEN 2 THEN 2
+                                        WHEN 3 THEN 3
+                                        WHEN 4 THEN 4
+                                        ELSE 5
+                                    END,
+                                    c.DealerCode, c.SourceId, c.SourceKey
+                       ) AS DuplicateRow
+                FROM #Candidates c
+            )
+            SELECT SourceType, SourceKey, SourceId, HeaderId, DealerCode, ChassisNo,
+                   ServiceReminderChassisNo, InvoiceDate, Sequence, DueDate, Status,
+                   ServiceDate, LastDmsServiceDate, OdoReading, ServiceHeadId, ServiceTypeId
+            INTO #UniqueCandidates
+            FROM RankedCandidates
+            WHERE DuplicateRow = 1
+              AND (@status IS NULL OR Status = @status);
+
+            CREATE NONCLUSTERED INDEX IX_UniqueCandidates_Page
+                ON #UniqueCandidates (DueDate, DealerCode, ChassisNo, Sequence, SourceType);
+
+            SELECT ROW_NUMBER() OVER
+                   (ORDER BY page.DueDate, page.DealerCode, page.ChassisNo, page.Sequence, page.SourceType,
+                             page.SourceId, page.SourceKey) AS PageRow,
+                   page.*
+            INTO #Page
+            FROM
+            (
+                SELECT *
+                FROM #UniqueCandidates
+                ORDER BY DueDate, DealerCode, ChassisNo, Sequence, SourceType, SourceId, SourceKey
+                OFFSET @offset ROWS FETCH NEXT @fetchSize ROWS ONLY
+            ) page;
+
+            SELECT CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM #Page WHERE PageRow > @pageSize)
+                                     THEN 1 ELSE 0 END) AS HasMore;
+
+            SELECT p.DealerCode,
+                   CASE p.SourceType
+                       WHEN 1 THEN COALESCE(dealer.Compname, h.DealerCode)
+                       WHEN 2 THEN COALESCE(sale.DealerName, sale.DealerCode)
+                       WHEN 4 THEN COALESCE(sale.DealerName, sale.DealerCode)
+                       ELSE COALESCE(legacy.DealerName, legacy.DealerCode)
+                   END AS DealerName,
+                   zone.Zone,
+                   CASE p.SourceType WHEN 1 THEN dealer.State WHEN 2 THEN sale.State
+                        WHEN 4 THEN sale.State ELSE legacy.State END AS State,
+                   CASE p.SourceType WHEN 1 THEN dealer.City WHEN 2 THEN sale.City
+                        WHEN 4 THEN sale.City ELSE legacy.City END AS City,
+                   p.ChassisNo,
+                   CASE p.SourceType WHEN 1 THEN h.SaleDate WHEN 2 THEN sale.InvoiceDate
+                        WHEN 4 THEN sale.InvoiceDate ELSE legacy.InvoiceDate END AS InvoiceDate,
+                   CASE p.SourceType
+                       WHEN 1 THEN COALESCE(latestCustomer.CustomerName, h.CustomerName, ledger.LedgerName)
+                       WHEN 2 THEN sale.SoldTo
+                       WHEN 4 THEN sale.SoldTo
+                       ELSE legacy.CustomerName
+                   END AS CustomerName,
+                   CASE p.SourceType
+                       WHEN 1 THEN COALESCE(latestCustomer.CustomerMobile, ledger.MobileNumber)
+                       WHEN 2 THEN sale.CusMob
+                       WHEN 4 THEN sale.CusMob
+                       ELSE legacy.MobileNo
+                   END AS MobileNo,
+                   CASE p.SourceType
+                       WHEN 1 THEN COALESCE(latestCustomer.Email, ledger.EMail)
+                       WHEN 2 THEN sale.PartyEmail
+                       WHEN 4 THEN sale.PartyEmail
+                       ELSE legacy.Email
+                   END AS Email,
+                   CASE p.SourceType
+                       WHEN 1 THEN COALESCE(latestCustomer.Address1, ledger.Address)
+                       WHEN 2 THEN COALESCE(NULLIF(sale.Address1, N''), sale.Address2)
+                       WHEN 4 THEN COALESCE(NULLIF(sale.Address1, N''), sale.Address2)
+                       ELSE legacy.Address
+                   END AS Address,
+                   CASE WHEN p.SourceType IN (3, 5) THEN legacy.ServiceHead ELSE serviceHead.ServiceHeadName END AS ServiceHead,
+                   CASE WHEN p.SourceType IN (3, 5) THEN legacy.ServiceType ELSE serviceType.ServiceTypeName END AS ServiceType,
+                   p.Sequence,
+                   p.DueDate,
+                   CASE WHEN p.SourceType = 4 THEN oldDmsHistory.ServiceDate ELSE p.ServiceDate END AS ServiceDate,
+                   CASE WHEN p.SourceType = 4 AND oldDmsHistory.ServiceDate IS NOT NULL THEN N'Availed'
+                        WHEN p.SourceType = 4 AND DATEADD(DAY, 15, p.DueDate) < CAST(GETDATE() AS date) THEN N'Lapsed'
+                        WHEN p.SourceType = 4 THEN N'Upcoming'
+                        ELSE p.Status END AS Status,
+                   CASE WHEN p.SourceType = 4 THEN COALESCE(oldDmsHistory.ServicingDealer, sale.DealerName)
+                        WHEN p.SourceType = 5 THEN legacy.ServicingDealer
+                        WHEN p.Status = N'Availed' THEN jobCardService.ServicingDealer
+                        ELSE NULL END AS ServicingDealer,
+                   CASE WHEN p.SourceType = 4 THEN oldDmsHistory.OdoReading
+                        WHEN p.SourceType = 5 THEN legacy.OdoReading
+                        WHEN p.Status = N'Availed' THEN COALESCE(jobCardService.OdoReading, p.OdoReading)
+                        ELSE NULL END AS OdoReading,
+                   CASE WHEN p.LastDmsServiceDate IS NULL
+                              OR latestDmsHistory.ServiceDate > p.LastDmsServiceDate
+                        THEN latestDmsHistory.ServiceDate
+                        ELSE p.LastDmsServiceDate END AS LastDmsServiceDate
+            FROM #Page p
+            LEFT JOIN {Table} legacy ON p.SourceType IN (3, 5) AND legacy.SourceKey = p.SourceKey
+            LEFT JOIN dbo.VehicleSaleBillHeader h ON p.SourceType = 1 AND h.Id = p.HeaderId
+            LEFT JOIN dbo.DMS_VehicleSales sale ON p.SourceType IN (2, 4) AND sale.Id = p.SourceId
+            LEFT JOIN dbo.DealerMaster dealer ON dealer.Dealercode = p.DealerCode
+            LEFT JOIN dbo.LedgerMaster ledger ON p.SourceType = 1 AND ledger.Id = h.LedgerId
+            LEFT JOIN dbo.ServiceHead serviceHead ON serviceHead.Id = p.ServiceHeadId
+            LEFT JOIN dbo.ServiceType serviceType ON serviceType.Id = p.ServiceTypeId
+            OUTER APPLY
+            (
+                SELECT TOP (1)
+                    CAST(history.JobDate AS date) AS ServiceDate,
+                    history.CompName AS ServicingDealer,
+                    TRY_CONVERT(decimal(18, 2), history.KMS) AS OdoReading
+                FROM dbo.DMS_ServiceHistory history
+                WHERE p.SourceType = 4
+                  AND history.ChassisNo = p.ChassisNo
+                  AND history.JobType = serviceType.ServiceTypeName
+                ORDER BY history.JobDate DESC, history.Id DESC
+            ) oldDmsHistory
+            OUTER APPLY
+            (
+                SELECT TOP (1) CAST(history.JobDate AS date) AS ServiceDate
+                FROM dbo.DMS_ServiceHistory history
+                WHERE history.ChassisNo = p.ChassisNo
+                  AND history.JobDate IS NOT NULL
+                ORDER BY history.JobDate DESC, history.Id DESC
+            ) latestDmsHistory
+            OUTER APPLY
+            (
+                SELECT TOP (1) zm.Zone
+                FROM dbo.zone_master zm
+                WHERE zm.dealer_id = dealer.Id
+                  AND zm.is_active = 1
+                ORDER BY zm.Id
+            ) zone
+            OUTER APPLY
+            (
+                SELECT TOP (1)
+                    jc.CustomerName, jc.CustomerMobile, jc.Email, jc.Address1
+                FROM dbo.JobCardHeader jh
+                INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
+                WHERE p.SourceType = 1
+                  AND jc.ServiceReminderChassisNo = p.ServiceReminderChassisNo
+                  AND ISNULL(jh.IsDelete, 0) = 0
+                ORDER BY jh.JobinDate DESC, jh.Id DESC
+            ) latestCustomer
+            OUTER APPLY
+            (
+                SELECT TOP (1)
+                    dm.Compname AS ServicingDealer,
+                    CAST(jh.Vehiclekms AS decimal(18, 2)) AS OdoReading
+                FROM dbo.JobCardHeader jh
+                INNER JOIN dbo.JobCardCustomer jc ON jc.JobCardHeaderId = jh.Id
+                LEFT JOIN dbo.DealerMaster dm ON dm.Dealercode = jh.DealerCode
+                WHERE p.Status = N'Availed'
+                  AND jc.ServiceReminderChassisNo = p.ServiceReminderChassisNo
+                  AND ISNULL(jh.IsDelete, 0) = 0
+                  AND jh.Jobtype <> 1
+                ORDER BY jh.JobinDate DESC, jh.Id DESC
+            ) jobCardService
+            WHERE p.PageRow <= @pageSize
+            ORDER BY p.DueDate, p.DealerCode, p.ChassisNo, p.Sequence, p.SourceType, p.SourceId, p.SourceKey;
+            """;
+
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-
-        long total;
-        await using (var count = new SqlCommand(
-            $"{cte} SELECT COUNT_BIG(*) FROM AllReminders {where};", connection) { CommandTimeout = 120 })
-        {
-            AddDateParameters(count, query);
-            count.Parameters.Add("@cutoverDate", SqlDbType.Date).Value = CutoverDate;
-            AddNullableChassisParameter(count, query);
-            count.Parameters.AddRange(Clone(dmsDealerParams));
-            count.Parameters.AddRange(Clone(legacyDealerParams));
-            count.Parameters.AddRange(Clone(legacyDmsDealerParams));
-            total = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-        }
-
         var rows = new List<ServiceReminderRow>();
         var offset = (query.Page - 1) * query.PageSize;
-        var select = """
-            SELECT DealerCode, DealerName, Zone, State, City, ChassisNo, InvoiceDate, CustomerName,
-                   MobileNo, Email, Address, ServiceHead, ServiceType, Sequence, DueDate, ServiceDate,
-                   Status, ServicingDealer, OdoReading, LastDmsServiceDate
-            """;
-        await using (var command = new SqlCommand(
-            $"{cte} {select} FROM AllReminders {where} ORDER BY DueDate, DealerCode, ChassisNo " +
-            "OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY;", connection))
+        var fetchSize = query.PageSize + 1;
+        var hasMore = false;
+
+        await using (var command = new SqlCommand(sql, connection) { CommandTimeout = 120 })
         {
             AddDateParameters(command, query);
-            command.Parameters.Add("@cutoverDate", SqlDbType.Date).Value = CutoverDate;
             AddNullableChassisParameter(command, query);
+            command.Parameters.Add("@cutoverDate", SqlDbType.Date).Value = CutoverDate;
+            command.Parameters.Add("@status", SqlDbType.NVarChar, 30).Value = status is null ? DBNull.Value : status;
             command.Parameters.AddRange(Clone(dmsDealerParams));
             command.Parameters.AddRange(Clone(legacyDealerParams));
             command.Parameters.AddRange(Clone(legacyDmsDealerParams));
             command.Parameters.Add("@offset", SqlDbType.Int).Value = offset;
+            command.Parameters.Add("@fetchSize", SqlDbType.Int).Value = fetchSize;
             command.Parameters.Add("@pageSize", SqlDbType.Int).Value = query.PageSize;
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("The service reminder query did not return paging metadata.");
+            hasMore = reader.GetBoolean(0);
+            await reader.NextResultAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
                 rows.Add(ReadRow(reader));
         }
 
-        return new ServiceReminderPage(total, query.Page, query.PageSize, rows);
+        await EnrichFromServiceHistoryAsync(rows, cancellationToken);
+        return new ServiceReminderPage(hasMore, query.Page, query.PageSize, rows);
+    }
+    private async Task EnrichFromServiceHistoryAsync(
+        List<ServiceReminderRow> rows, CancellationToken cancellationToken)
+    {
+        var requests = rows
+            .Select((row, index) => new { row, index })
+            .Where(item =>
+                string.Equals(item.row.Status, "Availed", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(item.row.ChassisNo) &&
+                !string.IsNullOrWhiteSpace(item.row.ServiceType))
+            .ToArray();
+        if (requests.Length == 0) return;
+
+        var values = string.Join(", ", requests.Select((_, index) =>
+            $"({requests[index].index}, @chassis{index}, @serviceType{index})"));
+        var connectionString = JcshTarget.ConnectionString(_configuration);
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("The service history database connection is not configured.");
+
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            $"""
+            SELECT requested.RowIndex,
+                   CAST(history.JobDate AS date) AS ServiceDate,
+                   history.CompName AS ServicingDealer,
+                   TRY_CONVERT(decimal(18, 2), history.KMS) AS OdoReading
+            FROM (VALUES {values}) requested(RowIndex, ChassisNo, ServiceType)
+            OUTER APPLY
+            (
+                SELECT TOP (1) history.JobDate, history.CompName, history.KMS
+                FROM dbo.DMS_ServiceHistory history
+                WHERE history.ChassisNo = requested.ChassisNo
+                  AND history.JobType = requested.ServiceType
+                ORDER BY history.JobDate DESC, history.Id DESC
+            ) history;
+            """, connection)
+        {
+            CommandTimeout = 60
+        };
+
+        for (var index = 0; index < requests.Length; index++)
+        {
+            var chassisNo = requests[index].row.ChassisNo;
+            var serviceType = requests[index].row.ServiceType!;
+            command.Parameters.Add($"@chassis{index}", SqlDbType.NVarChar, StringParameterSize(chassisNo)).Value = chassisNo;
+            command.Parameters.Add($"@serviceType{index}", SqlDbType.NVarChar, StringParameterSize(serviceType)).Value = serviceType;
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var rowIndex = reader.GetInt32(0);
+            var current = rows[rowIndex];
+            var serviceDate = reader.IsDBNull(1) ? (DateTime?)null : reader.GetDateTime(1);
+
+            rows[rowIndex] = current with
+            {
+                ServiceDate = serviceDate ?? current.ServiceDate,
+                LastDmsServiceDate = serviceDate ?? current.LastDmsServiceDate,
+                ServicingDealer = reader.IsDBNull(2) || string.IsNullOrWhiteSpace(reader.GetString(2))
+                    ? current.ServicingDealer
+                    : reader.GetString(2),
+                OdoReading = reader.IsDBNull(3) ? current.OdoReading : reader.GetDecimal(3)
+            };
+        }
     }
 
     public async Task<IReadOnlyList<ServiceReminderDealer>> GetDealersAsync(CancellationToken cancellationToken)
@@ -1019,6 +1331,9 @@ public sealed class ServiceReminderService : IServiceReminderService
         {
             Value = parameter.Value
         }).ToArray();
+
+    private static int StringParameterSize(string value) =>
+        value.Length > 4000 ? -1 : Math.Max(1, value.Length);
 
     private static void AddDateParameters(SqlCommand command, ServiceReminderQuery query)
     {

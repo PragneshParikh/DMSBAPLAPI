@@ -3,10 +3,89 @@
 @ticketId = 00000000-0000-0000-0000-000000000001
 @attachmentId = 00000000-0000-0000-0000-000000000002
 @permissionRequestId = 00000000-0000-0000-0000-000000000003
+@dealerCode = replace-with-an-active-dealer-code
+@chassisNo = replace-with-a-dealer-chassis-number
+@partSearch = replace-with-part-code
+@partGroupId = 6
+@partCode = replace-with-an-active-part-code
+@dcAssigneeUserId = replace-with-a-superadmin-or-direct-report-user-id
+@dcInfoRequestId = 1
+
+# Provision ticket tables with DBScripts/SupportTickets.sql and menu access with
+# DBScripts/DealerChallanMenu.sql, DBScripts/SupportMenu.sql, and
+# DBScripts/SupportCategoryMasterMenu.sql before exercising the workflows.
 
 ### Dealer form lookups
 GET {{baseUrl}}/api/supporttickets/lookups
 Authorization: Bearer {{token}}
+
+### DC Info: list dealer options (the app limits these to the logged-in TSM's mapped dealers)
+GET {{baseUrl}}/api/dc-info/dealers
+Authorization: Bearer {{token}}
+
+### DC Info: search chassis numbers for the selected dealer
+GET {{baseUrl}}/api/dc-info/chassis?dealerCode={{dealerCode}}&search={{chassisNo}}
+Authorization: Bearer {{token}}
+
+### DC Info: search FG Item Master part codes and descriptions
+GET {{baseUrl}}/api/dc-info/parts?search={{partSearch}}
+Authorization: Bearer {{token}}
+
+### DC Info: load vehicle, battery, and component details
+GET {{baseUrl}}/api/dc-info/vehicle?dealerCode={{dealerCode}}&chassisNo={{chassisNo}}
+Authorization: Bearer {{token}}
+
+### DC Info: submit a dedicated request (not a Support Ticket)
+POST {{baseUrl}}/api/dc-info/requests
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "dealerCode": "{{dealerCode}}",
+  "chassisNo": "{{chassisNo}}",
+  "partGroupId": {{partGroupId}},
+  "partCode": "{{partCode}}",
+  "remarks": "DC Info request details."
+}
+
+### DC Info: list requests created by the authenticated Services employee
+GET {{baseUrl}}/api/dc-info/requests/mine?fromDate=2026-01-01&toDate=2026-12-31&status=All
+Authorization: Bearer {{token}}
+
+### DC Info: list requests in the authenticated employee's approval history/current queue
+GET {{baseUrl}}/api/dc-info/approvals?fromDate=2026-01-01&toDate=2026-12-31&status=Pending
+Authorization: Bearer {{token}}
+
+### DC Info: get one request and its sequential approval route
+GET {{baseUrl}}/api/dc-info/requests/{{dcInfoRequestId}}
+Authorization: Bearer {{token}}
+
+### DC Info: accept and route to the next superior
+PUT {{baseUrl}}/api/dc-info/approvals/{{dcInfoRequestId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "status": "Approved",
+  "remarks": "Approved to proceed."
+}
+
+### DC Info: reject with required remarks
+PUT {{baseUrl}}/api/dc-info/approvals/{{dcInfoRequestId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "status": "Rejected",
+  "remarks": "Provide the required supporting information."
+}
+
+### Legacy Support Ticket DC Info submit endpoint is retired (returns 410 Gone)
+POST {{baseUrl}}/api/supporttickets/dc-info
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{}
 
 ### Create a support ticket (repeat files for multiple uploads)
 POST {{baseUrl}}/api/supporttickets
@@ -89,14 +168,25 @@ Content-Type: application/json
   "reason": "Approval is requested for the proposed ticket resolution."
 }
 
-### Current approver decides; approval advances TSM -> RSM -> ZSM
+### GM approves DC Info and optionally selects an assignee; omit assignedUserId for Senior Engineer fallback
 PATCH {{baseUrl}}/api/supporttickets/{{ticketId}}/approval
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
   "decision": "Approved",
-  "note": "Approved to proceed."
+  "note": "Approved to proceed.",
+  "assignedUserId": "{{dcAssigneeUserId}}"
+}
+
+### Reject a DC Info request (a rejection reason is required)
+PATCH {{baseUrl}}/api/supporttickets/{{ticketId}}/approval
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "decision": "Rejected",
+  "note": "Provide the required supporting information."
 }
 
 ### SuperAdmin/admin or assigned-user status update (e.g. after assignment)

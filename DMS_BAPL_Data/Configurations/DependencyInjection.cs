@@ -95,6 +95,7 @@ using DMS_BAPL_Data.Services.CircularDealerAssignmentService;
 using DMS_BAPL_Data.Services.CityService;
 using DMS_BAPL_Data.Services.ColorMasterService;
 using DMS_BAPL_Data.Services.CounterBillService;
+using DMS_BAPL_Data.Services.DealerChallan;
 using DMS_BAPL_Data.Services.DealerManagerService;
 using DMS_BAPL_Data.Services.DealerMasterService;
 using DMS_BAPL_Data.Services.DepartmentService;
@@ -227,6 +228,7 @@ namespace DMS_BAPL_Data.Configurations
             services.AddScoped<IServiceTypeMasterRepo, ServiceTypeMasterRepo>();
             services.AddScoped<IFreeServiceClaimRepo, FreeServiceClaimRepo>();
             services.AddScoped<IVehicleInfoRepo, VehicleInfoRepo>();
+            services.AddScoped<IDealerChallanRepository, DealerChallanRepository>();
             services.AddScoped<IWarrantyJobCardClaimRepo, WarrantyJobCardClaimRepo>();
             services.AddScoped<IBgEmployeeMasterRepo, BgEmployeeMasterRepo>();
             services.AddScoped<IEmployeeProfileMasterRepo, EmployeeProfileMasterRepo>();
@@ -333,6 +335,7 @@ namespace DMS_BAPL_Data.Configurations
             services.AddScoped<IEstimateService, EstimateService>();
             services.AddScoped<IBgRoleService, BgRoleService>();
             services.AddScoped<IDealerManagerService, DealerManagerService>();
+            services.AddScoped<IDealerChallanService, DealerChallanService>();
             services.AddScoped<IWarrantyOrderService, WarrantyOrderService>();
             services.AddScoped<IDispatchMasterService, DispatchMasterService>();
             services.AddScoped<IErpIntegrationService, ErpIntegrationService>();

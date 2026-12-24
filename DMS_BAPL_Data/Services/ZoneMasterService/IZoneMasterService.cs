@@ -12,6 +12,7 @@ namespace DMS_BAPL_Data.Services.ZoneMasterService
         Task<IEnumerable<HierarchyZoneOptionViewModel>> GetHierarchyZoneOptionsAsync(CancellationToken cancellationToken);
         Task<IReadOnlyList<string>> GetZonesByDealerCodeAsync(string dealerCode);
         Task<IEnumerable<ZoneDealerViewModel>> GetDealersByZoneAsync(string zone);
+        Task<IEnumerable<ZoneDealerViewModel>> GetAllDealersForMappingAsync();
         Task<ZoneDealerCountResponse> GetZoneDealerCountsAsync();
         Task<ZoneMasterViewModel> GetZoneByIdAsync(int id);
         Task<ZoneMasterViewModel> CreateZoneAsync(ZoneMasterViewModel model);

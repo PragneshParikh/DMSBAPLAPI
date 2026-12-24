@@ -5,6 +5,27 @@ namespace DMS_BAPL_Data.Services.SupportTickets;
 public interface ISupportTicketRepository
 {
     Task<DealerMaster?> GetDealerAsync(string dealerCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetDealerChallanDealersAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> GetDealerChallanChassisAsync(
+        string dealerCode,
+        string? search,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DealerChallanPartOptionDto>> SearchDealerChallanPartsAsync(
+        string search,
+        CancellationToken cancellationToken);
+    Task<SupportTicketWorkflowItem?> GetDealerChallanItemAsync(
+        int groupId,
+        string itemCode,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<SupportTicketWorkflowEmployee>> GetWorkflowEmployeesAsync(CancellationToken cancellationToken);
+    Task<SupportTicketDealerOptionDto?> GetDealerChallanDealerAsync(
+        string dealerCode,
+        CancellationToken cancellationToken);
+    Task<bool> HasDealerChallanAccessAsync(
+        Guid ticketId,
+        string userId,
+        CancellationToken cancellationToken);
+    Task<bool> HasAnyDealerChallanAccessAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<LocationMaster>> GetLocationsAsync(string dealerCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<SupportTicketCategoryMaster>> GetCategoriesAsync(
         bool activeOnly,
@@ -28,6 +49,10 @@ public interface ISupportTicketRepository
     Task<string?> GetAdminDepartmentScopeAsync(string userId, CancellationToken cancellationToken);
     Task<SupportTicketAssignmentOptionsData> GetAssignmentOptionsAsync(
         SupportTicket ticket,
+        CancellationToken cancellationToken);
+    Task<SupportTicketAssignmentOptionsData> GetDealerChallanAssignmentOptionsAsync(
+        SupportTicket ticket,
+        string managerUserId,
         CancellationToken cancellationToken);
     Task<IReadOnlyList<string>> GetHierarchyCcEmailsAsync(
         SupportTicket ticket,
@@ -57,6 +82,13 @@ public interface ISupportTicketRepository
         IReadOnlyList<SupportTicketAttachment> attachments,
         string creatorDisplayName,
         CancellationToken cancellationToken);
+    Task<SupportTicket> CreateDealerChallanAsync(
+        SupportTicket ticket,
+        SupportTicketDealerChallanDetail detail,
+        SupportTicketApprovalRequest approval,
+        IReadOnlyList<string> participantUserIds,
+        string creatorDisplayName,
+        CancellationToken cancellationToken);
     Task<(IReadOnlyList<SupportTicketViewData> Tickets, int TotalCount)> GetPageAsync(
         bool isAdmin,
         string? adminDepartmentScope,
@@ -66,6 +98,7 @@ public interface ISupportTicketRepository
         DateOnly? fromDate,
         DateOnly? toDate,
         string? search,
+        string? subcategory,
         string userId,
         int page,
         int pageSize,
@@ -93,6 +126,8 @@ public interface ISupportTicketRepository
         SupportTicket ticket,
         SupportTicketApprovalRequest request,
         SupportTicketHistory history,
+        IReadOnlyList<SupportTicketHistory>? additionalHistory,
+        IReadOnlyList<string>? accessUserIds,
         CancellationToken cancellationToken);
     Task<int> GetUnreadCountAsync(
         string userId,
@@ -104,6 +139,10 @@ public interface ISupportTicketRepository
     Task UpdateAsync(
         SupportTicket ticket,
         IReadOnlyList<SupportTicketHistory> history,
+        CancellationToken cancellationToken);
+    Task AddDealerChallanAccessAsync(
+        Guid ticketId,
+        IReadOnlyList<string> userIds,
         CancellationToken cancellationToken);
     Task AddActivityAsync(
         SupportTicket ticket,
@@ -130,7 +169,28 @@ public sealed record SupportTicketViewData(
     SupportTicketApprovalRequest? Approval,
     bool HasUnreadUpdates,
     int UnreadActivityCount,
-    SupportTicketHistory? LatestActivity = null);
+    SupportTicketHistory? LatestActivity = null,
+    string? DealerChallanSnapshotJson = null);
+
+public sealed record SupportTicketWorkflowItem(
+    int GroupId,
+    string GroupName,
+    string ItemCode,
+    string ItemDescription);
+
+public sealed record SupportTicketWorkflowEmployee(
+    int EmployeeId,
+    string? EmployeeCode,
+    string? TsmCode,
+    string? ReportingTo,
+    string DepartmentName,
+    string DesignationName,
+    string DisplayName,
+    string? UserId,
+    string? Email,
+    string? PhoneNumber,
+    string? AreaOfficeId = null,
+    string? DealerCode = null);
 
 public sealed record SupportTicketAssignableUser(
     ApplicationUser User,

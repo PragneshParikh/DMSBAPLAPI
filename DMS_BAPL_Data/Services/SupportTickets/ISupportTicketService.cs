@@ -20,6 +20,32 @@ public sealed record CreateSupportTicketCommand(
 
 public interface ISupportTicketService
 {
+    Task<IReadOnlyList<SupportTicketDealerOptionDto>> GetDealerChallanDealersAsync(
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DealerChallanChassisDto>> GetDealerChallanChassisAsync(
+        string userId,
+        bool isAdmin,
+        string dealerCode,
+        string? search,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<DealerChallanPartOptionDto>> SearchDealerChallanPartsAsync(
+        string userId,
+        bool isAdmin,
+        string search,
+        CancellationToken cancellationToken);
+    Task<DealerChallanVehicleDto?> GetDealerChallanVehicleAsync(
+        string userId,
+        bool isAdmin,
+        string dealerCode,
+        string chassisNo,
+        CancellationToken cancellationToken);
+    Task<CreateSupportTicketResponse> CreateDealerChallanAsync(
+        string userId,
+        string displayName,
+        CreateDealerChallanRequest request,
+        CancellationToken cancellationToken);
     Task<IReadOnlyList<SupportTicketCategoryMasterDto>> GetCategoryMasterAsync(
         CancellationToken cancellationToken);
     Task<SupportTicketCategoryMasterDto?> GetCategoryMasterByIdAsync(
@@ -73,6 +99,7 @@ public interface ISupportTicketService
         DateOnly? fromDate,
         DateOnly? toDate,
         string? search,
+        string? subcategory,
         int page,
         int pageSize,
         CancellationToken cancellationToken);
@@ -168,6 +195,7 @@ public interface ISupportTicketService
         Guid ticketId,
         string decision,
         string? note,
+        string? assignedUserId,
         string actorUserId,
         string actorDisplayName,
         bool isAdmin,

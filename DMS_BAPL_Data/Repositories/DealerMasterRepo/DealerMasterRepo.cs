@@ -450,6 +450,7 @@ namespace DMS_BAPL_Data.Repositories.DealerMasterRepository
             var items = await query
                 .AsNoTracking()
                 .OrderByDescending(c => c.CreatedDate)
+                .ThenByDescending(c => c.Id)
                 .Skip((pageIndex - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync();

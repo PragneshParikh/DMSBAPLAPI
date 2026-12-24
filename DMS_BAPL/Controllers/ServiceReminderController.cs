@@ -124,6 +124,18 @@ public sealed class ServiceReminderController : ControllerBase
                 message = "Service reminder storage is not installed. Apply 20261203_CreateServiceReminderStorage.sql and restart the API."
             });
         }
+        catch (SqlException ex)
+        {
+            _logger.LogError(
+                ex,
+                "{Operation} failed with SQL error {SqlErrorNumber}, state {SqlErrorState}: {SqlErrorMessage}",
+                operation,
+                ex.Number,
+                ex.State,
+                ex.Message);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new { success = false, message = $"{operation} failed. Check the API logs for details." });
+        }
         catch (OperationCanceledException) when (cancellationTokenRequested())
         {
             return StatusCode(499);

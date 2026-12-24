@@ -26,6 +26,10 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                     on cd.ChassisNo equals vd.ChassisNo into vdJoin
                 from vd in vdJoin.DefaultIfEmpty()
 
+                join sh in _context.VehicleSaleBillHeaders
+                    on vd.VehicleSaleBillId equals sh.Id into shJoin
+                from sh in shJoin.DefaultIfEmpty()
+
                 join di in _context.DealerMasters
                     on cd.DealerId equals di.Dealercode into DealerInfo
                 from di in DealerInfo.DefaultIfEmpty()
@@ -35,7 +39,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                 from locdealer in DlrLocInfo.DefaultIfEmpty()
 
                 join ld in _context.LedgerMasters
-                    on cd.LedgerId equals ld.Id into ldJoin
+                    on (sh != null && sh.LedgerId.HasValue ? sh.LedgerId : cd.LedgerId) equals (int?)ld.Id into ldJoin
                 from ld in ldJoin.DefaultIfEmpty()
 
                 join ic in _context.LedgerMasters
@@ -48,8 +52,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
 
                 where ((!string.IsNullOrWhiteSpace(chassisNo) && cd.ChassisNo == chassisNo) ||
                 (!string.IsNullOrWhiteSpace(regNo) && cd.RegNo != null && cd.RegNo == regNo)) &&
-                (string.IsNullOrWhiteSpace(dealerCode) ? true : cd.SaleDate.HasValue || cd.DealerId == dealerCode
-  )
+                (string.IsNullOrWhiteSpace(dealerCode) || cd.DealerId == dealerCode)
 
                 select new VehicleInfoViewModel
                 {
@@ -68,7 +71,9 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                     PartyDetails = new PartyDetailsViewModel
                     {
                         LedgerId = ld != null ? ld.Id : null,
-                        PartyName = ld != null ? ld.LedgerName : string.Empty,
+                        PartyName = ld != null && ld.LedgerName != null && ld.LedgerName != ""
+                            ? ld.LedgerName
+                            : sh != null ? sh.CustomerName ?? string.Empty : string.Empty,
                         PartyMobile = ld != null ? ld.MobileNumber : string.Empty,
                         PartyAltMobile = ld != null ? ld.AlternateMobileNo : string.Empty,
                         Address1 = ld != null ? ld.Address : string.Empty,
@@ -82,11 +87,17 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                     VehicleDetails = new VehicleDetailsViewModel
                     {
                         ChassisNo = cd.ChassisNo,
-                        RegNo = cd != null ? cd.RegNo : string.Empty,
-                        SaleDate = cd.SaleDate,
+                        RegNo = vd != null && vd.RegNo != null && vd.RegNo != ""
+                            ? vd.RegNo
+                            : cd.RegNo ?? string.Empty,
+                        SaleDate = sh != null ? sh.SaleDate : cd.SaleDate,
                         ItemCode = cd.ItemCode,
-                        ModelName = vd != null ? vd.ModelName : string.Empty,
-                        ColorName = vd != null ? vd.Colour : string.Empty,
+                        ModelName = vd != null && vd.ModelName != null && vd.ModelName != ""
+                            ? vd.ModelName
+                            : cd.ItemName,
+                        ColorName = vd != null && vd.Colour != null && vd.Colour != ""
+                            ? vd.Colour
+                            : cd.ItemColor,
                         InsuranceDate = vd != null ? vd.InsStartDate : null,
                         PolicyNo = vd != null ? vd.InsNo : string.Empty,
                         PolicyExpiryDate = vd != null ? vd.InsExpDate : null,
@@ -99,6 +110,97 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
 
             if (vehicleInfo == null)
                 return null;
+
+            var jobCardCustomer = await _context.JobCardCustomers
+                .AsNoTracking()
+                .Where(customer => customer.ChassisNo == vehicleInfo.VehicleDetails.ChassisNo)
+                .OrderByDescending(customer => customer.UpdatedDate ?? customer.CreatedDate)
+                .Select(customer => new
+                {
+                    customer.CustomerName,
+                    customer.CustomerMobile,
+                    customer.CustomerAltMobile,
+                    customer.Address1,
+                    customer.Address2,
+                    customer.City,
+                    customer.State,
+                    customer.Pin,
+                    customer.ModelName,
+                    customer.RegisterNo,
+                    customer.MotorNo,
+                    customer.SaleDate
+                })
+                .FirstOrDefaultAsync();
+
+            if (jobCardCustomer != null)
+            {
+                var party = vehicleInfo.PartyDetails;
+                var vehicle = vehicleInfo.VehicleDetails;
+                if (string.IsNullOrWhiteSpace(party.PartyName))
+                    party.PartyName = jobCardCustomer.CustomerName ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.PartyMobile))
+                    party.PartyMobile = jobCardCustomer.CustomerMobile ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.PartyAltMobile))
+                    party.PartyAltMobile = jobCardCustomer.CustomerAltMobile ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.Address1))
+                    party.Address1 = jobCardCustomer.Address1 ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.Address2))
+                    party.Address2 = jobCardCustomer.Address2 ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.City))
+                    party.City = jobCardCustomer.City;
+                if (string.IsNullOrWhiteSpace(party.State))
+                    party.State = jobCardCustomer.State;
+                if (string.IsNullOrWhiteSpace(party.Pin))
+                    party.Pin = jobCardCustomer.Pin;
+                if (string.IsNullOrWhiteSpace(vehicle.ModelName))
+                    vehicle.ModelName = jobCardCustomer.ModelName ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.RegNo))
+                    vehicle.RegNo = jobCardCustomer.RegisterNo ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.EngineNo))
+                    vehicle.EngineNo = jobCardCustomer.MotorNo ?? string.Empty;
+                vehicle.SaleDate ??= jobCardCustomer.SaleDate;
+            }
+
+            var jobReportQuery = _context.DmsJobReports
+                .AsNoTracking()
+                .Where(report => report.ChassisNo == vehicleInfo.VehicleDetails.ChassisNo);
+            if (!string.IsNullOrWhiteSpace(dealerCode))
+                jobReportQuery = jobReportQuery.Where(report => report.DealerCode == dealerCode);
+            var jobReport = await jobReportQuery
+                .OrderByDescending(report => report.UpdatedAt ?? report.CreatedAt)
+                .Select(report => new
+                {
+                    report.CustomerName,
+                    report.MobileNo,
+                    report.City,
+                    report.State,
+                    report.RegNo,
+                    report.EngineNo,
+                    report.ItemName,
+                    report.SaleDate
+                })
+                .FirstOrDefaultAsync();
+
+            if (jobReport != null)
+            {
+                var party = vehicleInfo.PartyDetails;
+                var vehicle = vehicleInfo.VehicleDetails;
+                if (string.IsNullOrWhiteSpace(party.PartyName))
+                    party.PartyName = jobReport.CustomerName ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.PartyMobile))
+                    party.PartyMobile = jobReport.MobileNo ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(party.City))
+                    party.City = jobReport.City;
+                if (string.IsNullOrWhiteSpace(party.State))
+                    party.State = jobReport.State;
+                if (string.IsNullOrWhiteSpace(vehicle.RegNo))
+                    vehicle.RegNo = jobReport.RegNo ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.EngineNo))
+                    vehicle.EngineNo = jobReport.EngineNo ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(vehicle.ModelName))
+                    vehicle.ModelName = jobReport.ItemName ?? string.Empty;
+                vehicle.SaleDate ??= jobReport.SaleDate?.ToDateTime(TimeOnly.MinValue);
+            }
 
             var batteryDetails = await _context.ChassisBatteryDetails
                 .AsNoTracking()

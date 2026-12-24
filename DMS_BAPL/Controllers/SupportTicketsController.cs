@@ -50,6 +50,114 @@ public sealed class SupportTicketsController(
             caller.UserId, caller.IsAdmin, cancellationToken));
     }
 
+    [HttpGet("dc-info/dealers")]
+    [ProducesResponseType(typeof(IReadOnlyList<SupportTicketDealerOptionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<SupportTicketDealerOptionDto>>> GetDealerChallanDealers(
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            return Ok(await supportTicketService.GetDealerChallanDealersAsync(
+                caller.UserId, caller.IsAdmin, cancellationToken));
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid DC Info access", Detail = exception.Message });
+        }
+    }
+
+    [HttpGet("dc-info/chassis")]
+    [ProducesResponseType(typeof(IReadOnlyList<DealerChallanChassisDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<DealerChallanChassisDto>>> GetDealerChallanChassis(
+        [FromQuery, Required] string dealerCode,
+        [FromQuery] string? search,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            return Ok(await supportTicketService.GetDealerChallanChassisAsync(
+                caller.UserId, caller.IsAdmin, dealerCode, search, cancellationToken));
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid chassis filter", Detail = exception.Message });
+        }
+    }
+
+    [HttpGet("dc-info/parts")]
+    [ProducesResponseType(typeof(IReadOnlyList<DealerChallanPartOptionDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<IReadOnlyList<DealerChallanPartOptionDto>>> SearchDealerChallanParts(
+        [FromQuery, Required] string search,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            return Ok(await supportTicketService.SearchDealerChallanPartsAsync(
+                caller.UserId, caller.IsAdmin, search, cancellationToken));
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid part search", Detail = exception.Message });
+        }
+    }
+
+    [HttpGet("dc-info/vehicle")]
+    [ProducesResponseType(typeof(DealerChallanVehicleDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<DealerChallanVehicleDto>> GetDealerChallanVehicle(
+        [FromQuery, Required] string dealerCode,
+        [FromQuery, Required] string chassisNo,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        try
+        {
+            var vehicle = await supportTicketService.GetDealerChallanVehicleAsync(
+                caller.UserId, caller.IsAdmin, dealerCode, chassisNo, cancellationToken);
+            return vehicle is null
+                ? NotFound(new ProblemDetails
+                {
+                    Title = "Vehicle not found",
+                    Detail = $"No vehicle record was found for chassis '{chassisNo.Trim()}' under dealer '{dealerCode.Trim()}'."
+                })
+                : Ok(vehicle);
+        }
+        catch (SupportTicketValidationException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid vehicle lookup", Detail = exception.Message });
+        }
+    }
+
+    [HttpPost("dc-info")]
+    [ProducesResponseType(StatusCodes.Status410Gone)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public IActionResult CreateDealerChallan()
+    {
+        if (!TryGetCaller(out var caller))
+            return Unauthorized();
+        return StatusCode(StatusCodes.Status410Gone, new ProblemDetails
+        {
+            Status = StatusCodes.Status410Gone,
+            Title = "DC Info submission moved",
+            Detail = "Submit DC Info requests through /api/dc-info/requests. New DC Info requests are no longer created as Support Tickets."
+        });
+    }
+
     [HttpGet("categories")]
     [ProducesResponseType(typeof(IReadOnlyList<SupportTicketCategoryMasterDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -271,6 +379,7 @@ public sealed class SupportTicketsController(
         [FromQuery] DateOnly? fromDate,
         [FromQuery] DateOnly? toDate,
         [FromQuery] string? search,
+        [FromQuery] string? subcategory,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
         CancellationToken cancellationToken = default)
@@ -289,6 +398,7 @@ public sealed class SupportTicketsController(
                 fromDate,
                 toDate,
                 search,
+                subcategory,
                 page,
                 pageSize,
                 cancellationToken));
@@ -382,8 +492,6 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (!caller.IsAdmin)
-            return Forbid();
 
         var options = await supportTicketService.GetAssignmentOptionsAsync(
             id, caller.UserId, caller.IsAdmin, caller.TicketDealerCode, cancellationToken);
@@ -517,8 +625,6 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (!caller.IsAdmin)
-            return Forbid();
         try
         {
             var result = await supportTicketService.AssignAsync(
@@ -583,6 +689,7 @@ public sealed class SupportTicketsController(
                 id,
                 request.Decision,
                 request.Note,
+                request.AssignedUserId,
                 caller.UserId,
                 caller.DisplayName,
                 caller.IsAdmin,

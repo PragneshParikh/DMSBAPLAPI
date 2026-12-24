@@ -39,6 +39,13 @@ namespace DMS_BAPL_Api.Controllers
             catch (Exception ex) { return StatusCode(500, new { message = ex.Message }); }
         }
 
+        [HttpGet("GetAllDealersForMapping")]
+        public async Task<IActionResult> GetAllDealersForMapping()
+        {
+            try { return Ok(await _service.GetAllDealersForMappingAsync()); }
+            catch (Exception ex) { return StatusCode(500, new { message = ex.Message }); }
+        }
+
         // GET api/ZoneMaster/GetZoneDealerCounts  (26.11.2026 - dealers per zone, and dealers in no zone)
         [HttpGet("GetZoneDealerCounts")]
         public async Task<IActionResult> GetZoneDealerCounts()
