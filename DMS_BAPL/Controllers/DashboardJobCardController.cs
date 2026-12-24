@@ -43,7 +43,8 @@ namespace DMS_BAPL_Api.Controllers
 
         // ── response shape ───────────────────────────────────────────────────
         public sealed class LabelValue { public string Label { get; set; } = ""; public int Count { get; set; } public decimal Value { get; set; } }
-        public sealed class DayRow { public string Date { get; set; } = ""; public int Opened { get; set; } public int Closed { get; set; } public int Mt { get; set; } public int RbBills { get; set; } public decimal RbValue { get; set; } }
+        public sealed class DayRow { public string Date { get; set; } = ""; public int Opened { get; set; } public int Closed { get; set; } public int Mt { get; set; } public int RbBills { get; set; } public decimal RbValue { get; set; } public int CbBills { get; set; } public decimal CbValue { get; set; } }
+        public sealed class ComplaintCombo { public string JobType { get; set; } = ""; public string ServiceHead { get; set; } = ""; public string ServiceType { get; set; } = ""; public string Location { get; set; } = ""; public int Count { get; set; } }
         public sealed class BillRow { public string BillNo { get; set; } = ""; public string? Date { get; set; } public string? Party { get; set; } public string? JobCard { get; set; } public string? BillType { get; set; } public string? Status { get; set; } public decimal Amount { get; set; } public string? DealerCode { get; set; } }
         public sealed class JcDashboard
         {
@@ -64,6 +65,27 @@ namespace DMS_BAPL_Api.Controllers
             public decimal RbTaxable { get; set; }
             public decimal PartsValue { get; set; }
             public decimal LabourValue { get; set; }
+            /// <summary>24.12.2026 repair bills still at proforma (B2C status "Performa created"), and the status text the list filters on</summary>
+            public int RbProforma { get; set; }
+            public decimal RbProformaValue { get; set; }
+            public string ProformaStatus { get; set; } = "Performa created";
+            /// <summary>24.12.2026 B2B: some proforma bills of B2B job cards are DMS repair bills (/repair-bill-list), not JobCardScanner ones</summary>
+            public bool ProformaInDms { get; set; }
+            /// <summary>24.12.2026 counter bills (/counter-bill) of the same dealers and dates</summary>
+            public int CbBills { get; set; }
+            public decimal CbValue { get; set; }
+            /// <summary>24.12.2026 complaints written on the job cards of the period, by Job Type / Service Head / Service Type / Service Location</summary>
+            public int Complaints { get; set; }
+            public List<LabelValue> ComplaintsByJobType { get; set; } = new();
+            public List<LabelValue> ComplaintsByServiceHead { get; set; } = new();
+            public List<LabelValue> ComplaintsByServiceType { get; set; } = new();
+            public List<LabelValue> ComplaintsByLocation { get; set; } = new();
+            /// <summary>24.12.2026 complaints per Job Type > Service Head > Service Type > Service Location combination (as chosen on the job card)</summary>
+            public List<ComplaintCombo> ComplaintCombos { get; set; } = new();
+            /// <summary>24.12.2026 job cards created in the period, by Service Head (all heads, most first; Value = closed)</summary>
+            public List<LabelValue> JobCardsByServiceHead { get; set; } = new();
+            /// <summary>24.12.2026 B2C: job cards by Service Type (shown on the B2C dashboard instead of Service Head)</summary>
+            public List<LabelValue> JobCardsByServiceType { get; set; } = new();
             public List<LabelValue> MtByIssueType { get; set; } = new();
             public List<LabelValue> RbByBillType { get; set; } = new();
             public List<LabelValue> RbByStatus { get; set; } = new();
@@ -131,6 +153,7 @@ namespace DMS_BAPL_Api.Controllers
                 {
                     Day = j.JobinDate != null ? j.JobinDate.Value.ToDateTime(TimeOnly.MinValue) : j.CreatedDate,
                     Head = j.ServiceheadNavigation != null ? j.ServiceheadNavigation.ServiceHeadName : null,
+                    SType = j.ServicetypeNavigation != null ? j.ServicetypeNavigation.ServiceTypeName : null,
                     Closed = _context.RepairBillHeaders.Any(b => b.JobId == j.Id && b.IsDelete != true && b.RepairbillStatus == "Billed"),
                     HasRb = _context.RepairBillHeaders.Any(b => b.JobId == j.Id && b.IsDelete != true),
                     HasMt = j.IsMaterialTransfer == true || _context.MaterialTransfers.Any(m => m.JobId == j.Id && !m.IsDelete)
@@ -144,6 +167,14 @@ namespace DMS_BAPL_Api.Controllers
                 r.TopGroups = jobRows.GroupBy(x => string.IsNullOrWhiteSpace(x.Head) ? "Not set" : x.Head!.Trim())
                     .Select(g => new LabelValue { Label = g.Key, Count = g.Count() })
                     .OrderByDescending(x => x.Count).Take(8).ToList();
+                // 24.12.2026 job cards by Service Head (Value = closed job cards of that head)
+                r.JobCardsByServiceHead = jobRows.GroupBy(x => string.IsNullOrWhiteSpace(x.Head) ? "Not set" : x.Head!.Trim())
+                    .Select(g => new LabelValue { Label = g.Key, Count = g.Count(), Value = g.Count(x => x.Closed) })
+                    .OrderByDescending(x => x.Count).ToList();
+                // 24.12.2026 job cards by Service Type (Value = closed job cards of that type)
+                r.JobCardsByServiceType = jobRows.GroupBy(x => string.IsNullOrWhiteSpace(x.SType) ? "Not set" : x.SType!.Trim())
+                    .Select(g => new LabelValue { Label = g.Key, Count = g.Count(), Value = g.Count(x => x.Closed) })
+                    .OrderByDescending(x => x.Count).ToList();
 
                 // ── material transfers (B2C = linked to a DMS job card)
                 var mt = _context.MaterialTransfers.AsNoTracking()
@@ -164,7 +195,7 @@ namespace DMS_BAPL_Api.Controllers
                 if (dealers != null) rb = rb.Where(b => b.DealerCode != null && dealers.Contains(b.DealerCode));
                 var rbRows = await rb.Select(b => new
                 {
-                    b.Id, b.Prefix, b.BillNo, b.BillType, b.RepairbillStatus, b.CreatedDate, b.DealerCode,
+                    b.Id, b.JobId, b.Prefix, b.BillNo, b.BillType, b.RepairbillStatus, b.CreatedDate, b.DealerCode,
                     Net = b.TotalNetAmount ?? 0, Taxable = b.TotalTaxableAmount ?? 0,
                     Party = b.CustomerLedger != null ? b.CustomerLedger.LedgerName : null,
                     JobNo = b.Job != null ? (b.Job.Jobprefix ?? "") + (b.Job.JobNo != null ? b.Job.JobNo.ToString() : "") : null
@@ -190,6 +221,31 @@ namespace DMS_BAPL_Api.Controllers
                     BillNo = $"{b.Prefix}{b.BillNo}", Date = b.CreatedDate?.ToString("yyyy-MM-dd"), Party = b.Party, JobCard = b.JobNo,
                     BillType = b.BillType, Status = b.RepairbillStatus, Amount = b.Net, DealerCode = b.DealerCode
                 }).ToList();
+
+                // 24.12.2026 proforma = job cards whose repair bill is at "Performa created" (count of job cards, not bills)
+                var proforma = rbRows.Where(b => string.Equals((b.RepairbillStatus ?? "").Trim(), "Performa created", StringComparison.OrdinalIgnoreCase)).ToList();
+                r.RbProforma = proforma.Select(b => b.JobId).Distinct().Count();
+                r.RbProformaValue = Math.Round(proforma.Sum(b => b.Net), 2);
+
+                await CounterBillsAsync(r, dealers, from, to, ct);
+
+                // 24.12.2026 complaints of the period's job cards
+                var compRows = await _context.JobCardComplaints.AsNoTracking()
+                    .Where(c => jobs.Select(j => j.Id).Contains(c.JobCardHeaderId))
+                    .Select(c => new
+                    {
+                        JobType = c.JobCardHeader.JobtypeNavigation != null ? c.JobCardHeader.JobtypeNavigation.JobTypeName : null,
+                        Head = c.JobCardHeader.ServiceheadNavigation != null ? c.JobCardHeader.ServiceheadNavigation.ServiceHeadName : null,
+                        SType = c.JobCardHeader.ServicetypeNavigation != null ? c.JobCardHeader.ServicetypeNavigation.ServiceTypeName : null,
+                        Loc = c.JobCardHeader.Serviceloc
+                    }).ToListAsync(ct);
+                var locCodes = compRows.Select(x => x.Loc).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                var locNames = locCodes.Count == 0 ? new Dictionary<string, string>()
+                    : (await _context.LocationMasters.AsNoTracking().Where(l => locCodes.Contains(l.Loccode))
+                        .Select(l => new { l.Loccode, l.Locname }).ToListAsync(ct))
+                      .GroupBy(l => l.Loccode).ToDictionary(g => g.Key, g => g.First().Locname);
+                FillComplaints(r, compRows.Select(x => (x.JobType, x.Head, x.SType,
+                    x.Loc != null && locNames.TryGetValue(x.Loc, out var ln) ? ln : x.Loc, 1)));
 
                 // parts / labour value of those bills
                 var ids = rbRows.Select(b => b.Id).ToList();
@@ -279,6 +335,7 @@ namespace DMS_BAPL_Api.Controllers
                 const string DealerFilter = @"(@dealers IS NULL OR EXISTS (SELECT 1 FROM STRING_SPLIT(@dealers, ',') s
                     WHERE LTRIM(RTRIM(s.value)) <> '' AND (LTRIM(RTRIM(s.value)) = d.BaplDmsDealerCode OR LTRIM(RTRIM(s.value)) = d.Code)))";
 
+                var proformaJobs = new HashSet<string>();   // 24.12.2026 job cards with a proforma bill (JobCardScanner + DMS)
                 var conn = jcs.Database.GetDbConnection();
                 var opened = false;
                 if (conn.State != ConnectionState.Open) { await conn.OpenAsync(ct); opened = true; }
@@ -387,6 +444,36 @@ WHERE {RbWhere} AND {DealerFilter}
 GROUP BY ISNULL(NULLIF(LTRIM(RTRIM(b.PartyName)),''), 'Not set')
 ORDER BY SUM(b.TotalAmount) DESC;"))
                         .Select(x => new LabelValue { Label = S(x[0]) ?? "Not set", Count = I(x[1]), Value = M(x[2]) }).ToList();
+                    // 24.12.2026 proforma bills (status containing "proforma" / "performa")
+                    // counted per job card; DMS repair bills of B2B job cards (B2BJobCardId) are added after this block
+                    var pf = await Q($@"
+SELECT UPPER(CONVERT(nvarchar(50), b.JobCardId)), ISNULL(NULLIF(LTRIM(RTRIM(b.Status)),''), 'Draft'), b.TotalAmount
+FROM dbo.RepairBillDocs b LEFT JOIN dbo.Dealers d ON d.Id = b.DealerId
+WHERE {RbWhere} AND {DealerFilter} AND (b.Status LIKE '%proforma%' OR b.Status LIKE '%performa%');");
+                    foreach (var x in pf) { var id = S(x[0]); if (id != null) proformaJobs.Add(id); }
+                    r.RbProformaValue = pf.Sum(x => M(x[2]));
+                    if (pf.Count > 0) r.ProformaStatus = S(pf[0][1]) ?? r.ProformaStatus;
+
+                    // 24.12.2026 B2B job cards by Service Head (Value = closed job cards of that head)
+                    r.JobCardsByServiceHead = (await Q($@"
+SELECT ISNULL(NULLIF(LTRIM(RTRIM(j.BaplServiceHeadName)),''), 'Not set'), COUNT(*),
+       SUM(CASE WHEN j.Status = 'Closed' OR j.Status = '{(int)JcsJobCardStatus.Closed}' THEN 1 ELSE 0 END)
+FROM dbo.JobCards j LEFT JOIN dbo.Dealers d ON d.Id = j.DealerId
+WHERE j.CreatedAt >= @fromUtc AND j.CreatedAt < @toUtc AND {DealerFilter}
+GROUP BY ISNULL(NULLIF(LTRIM(RTRIM(j.BaplServiceHeadName)),''), 'Not set');"))
+                        .Select(x => new LabelValue { Label = S(x[0]) ?? "Not set", Count = I(x[1]), Value = I(x[2]) })
+                        .OrderByDescending(x => x.Count).ToList();
+
+                    // 24.12.2026 complaints of the period's B2B job cards
+                    FillComplaints(r, (await Q($@"
+SELECT j.BaplJobType, j.BaplServiceHeadName, j.BaplServiceTypeName, j.BaplServiceLocation, COUNT(*)
+FROM dbo.JobCardComplaints c
+JOIN dbo.JobCards j ON j.Id = c.JobCardId
+LEFT JOIN dbo.Dealers d ON d.Id = j.DealerId
+WHERE j.CreatedAt >= @fromUtc AND j.CreatedAt < @toUtc AND {DealerFilter}
+GROUP BY j.BaplJobType, j.BaplServiceHeadName, j.BaplServiceTypeName, j.BaplServiceLocation;"))
+                        .Select(x => (S(x[0]), S(x[1]), S(x[2]), S(x[3]), I(x[4]))));
+
                     r.RecentBills = (await Q($@"
 SELECT TOP 10 b.BillNumber, b.BillDate, b.PartyName, j.JobCardNumber, b.BillType, b.Status, b.TotalAmount, ISNULL(d.BaplDmsDealerCode, d.Code)
 FROM dbo.RepairBillDocs b
@@ -404,6 +491,24 @@ ORDER BY b.CreatedAt DESC;"))
                 {
                     if (opened) await conn.CloseAsync();
                 }
+                // 24.12.2026 counter bills are DMS documents (no B2B / B2C split): same figures as the B2C dashboard
+                await CounterBillsAsync(r, dealers, from, to, ct);
+
+                // 24.12.2026 proforma bills of B2B job cards made in the DMS repair bill screen (RepairBillHeaders.B2BJobCardId)
+                var toExclDms = to.AddDays(1);
+                var dmsPf = _context.RepairBillHeaders.AsNoTracking()
+                    .Where(b => b.IsDelete != true && b.B2BJobCardId != null && b.RepairbillStatus == "Performa created"
+                             && b.CreatedDate >= from && b.CreatedDate < toExclDms);
+                if (dealers != null) dmsPf = dmsPf.Where(b => b.DealerCode != null && dealers.Contains(b.DealerCode));
+                var dmsPfRows = await dmsPf.Select(b => new { b.B2BJobCardId, Net = b.TotalNetAmount ?? 0 }).ToListAsync(ct);
+                foreach (var x in dmsPfRows) proformaJobs.Add(x.B2BJobCardId!.Value.ToString().ToUpperInvariant());
+                if (dmsPfRows.Count > 0)
+                {
+                    r.ProformaInDms = true;
+                    r.ProformaStatus = "Performa created";
+                    r.RbProformaValue += Math.Round(dmsPfRows.Sum(x => x.Net), 2);
+                }
+                r.RbProforma = proformaJobs.Count;
                 return Ok(r);
             }
             catch (OperationCanceledException) { return StatusCode(499); }
@@ -412,6 +517,43 @@ ORDER BY b.CreatedAt DESC;"))
                 _logger.LogError(ex, "dashboard-jobcard b2b failed");
                 return StatusCode(500, new { message = "B2B job card dashboard failed: " + ex.GetBaseException().Message });
             }
+        }
+
+        /// <summary>24.12.2026 counter bills (/counter-bill): not deleted, by bill date, same dealers</summary>
+        private async Task CounterBillsAsync(JcDashboard r, List<string>? dealers, DateTime from, DateTime to, CancellationToken ct)
+        {
+            var toExcl = to.AddDays(1);
+            var q = _context.CounterBillHeaders.AsNoTracking().Where(c => !c.IsDeleted && c.BillDate >= from && c.BillDate < toExcl);
+            if (dealers != null) q = q.Where(c => c.DealerCode != null && dealers.Contains(c.DealerCode));
+            var rows = await q.Select(c => new { c.BillDate, c.BillAmount }).ToListAsync(ct);
+            r.CbBills = rows.Count;
+            r.CbValue = Math.Round(rows.Sum(x => x.BillAmount), 2);
+            foreach (var g in rows.GroupBy(x => x.BillDate.Date))
+            {
+                var d = DayOf(r.Daily, g.Key);
+                if (d == null) continue;
+                d.CbBills += g.Count();
+                d.CbValue += Math.Round(g.Sum(x => x.BillAmount), 2);
+            }
+        }
+
+        /// <summary>24.12.2026 complaints grouped four ways (top 10 each)</summary>
+        private static void FillComplaints(JcDashboard r, IEnumerable<(string? JobType, string? Head, string? SType, string? Loc, int N)> rows)
+        {
+            var list = rows.ToList();
+            static string K(string? v) => string.IsNullOrWhiteSpace(v) ? "Not set" : v.Trim();
+            List<LabelValue> By(Func<(string? JobType, string? Head, string? SType, string? Loc, int N), string?> key) =>
+                list.GroupBy(x => K(key(x))).Select(g => new LabelValue { Label = g.Key, Count = g.Sum(x => x.N) })
+                    .OrderByDescending(x => x.Count).Take(10).ToList();
+            r.Complaints = list.Sum(x => x.N);
+            r.ComplaintsByJobType = By(x => x.JobType);
+            r.ComplaintsByServiceHead = By(x => x.Head);
+            r.ComplaintsByServiceType = By(x => x.SType);
+            r.ComplaintsByLocation = By(x => x.Loc);
+            r.ComplaintCombos = list
+                .GroupBy(x => (J: K(x.JobType), H: K(x.Head), S: K(x.SType), L: K(x.Loc)))
+                .Select(g => new ComplaintCombo { JobType = g.Key.J, ServiceHead = g.Key.H, ServiceType = g.Key.S, Location = g.Key.L, Count = g.Sum(x => x.N) })
+                .OrderByDescending(x => x.Count).ThenBy(x => x.JobType).ThenBy(x => x.ServiceHead).Take(15).ToList();
         }
 
         private static void Add(DbCommand cmd, string name, object? value, DbType type)

@@ -307,7 +307,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         // Method: GetAllInspectedLotChassisAsync
         // Method: GetAllInspectedLotChassisAsync
-        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false)
+        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null)
         {
             try
             {
@@ -318,6 +318,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                 bool isSuperAdmin = string.IsNullOrWhiteSpace(dealerCode);
                 var normalizedDealerCode = dealerCode?.Trim().ToUpper();
+                // 24.12.2026 typed search: only chassis / reg nos containing the text (the job card's chassis box
+                // asks this while the full list is still loading, so a match shows in a second instead of minutes)
+                var t = string.IsNullOrWhiteSpace(term) ? null : term.Trim();
 
                 if (jobTypeId == 1)
                 {
@@ -363,6 +366,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         where h.IsLotInspected == true
                            && v.SaleDate == null
                            && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
+                           && (t == null || v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)))
 
                         select new LotInspectionChassisVM
                         {
@@ -636,6 +640,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             where vsh.IsDeleted != true
                                && (isSuperAdmin ||
                                    (vsh.DealerCode != null && vsh.DealerCode.Trim().ToUpper() == normalizedDealerCode))
+                               && (t == null || vsd.ChassisNo.Contains(t) || (vsd.RegNo != null && vsd.RegNo.Contains(t)))
 
                             select new
                             {
@@ -692,6 +697,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         var serviceHistoryQuery =
                             from v in _context.ChassisDetails.AsNoTracking()
                             where v.ChassisNo != null && v.ChassisNo.Trim() != ""
+                               && (t == null || v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)))
 
                             join lm in _context.LedgerMasters.AsNoTracking()
                                 on v.LedgerId equals lm.Id into lmGroup
@@ -767,6 +773,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
+                    if (t != null) dmsSalesQuery = dmsSalesQuery.Where(s => s.ChassisNo!.Contains(t));
 
                         if (!isSuperAdmin)
                         {

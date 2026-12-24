@@ -121,7 +121,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<IActionResult> GetAllInspectedChassis(string dealerCode, int jobTypeId, [FromQuery] bool useServiceHistoryVehicle = false)
+        public async Task<IActionResult> GetAllInspectedChassis(string dealerCode, int jobTypeId, [FromQuery] bool useServiceHistoryVehicle = false, [FromQuery] string? term = null)
         {
             try
             {
@@ -129,7 +129,9 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle);
+                // 24.12.2026 term = typed text (3+ characters): only matching chassis / reg nos, answered quickly
+                var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle,
+                    string.IsNullOrWhiteSpace(term) || term.Trim().Length < 3 ? null : term);
 
                 //if (data == null || !data.Any())
                 //{
