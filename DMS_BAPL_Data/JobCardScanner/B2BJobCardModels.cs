@@ -204,6 +204,8 @@ namespace DMS_BAPL_Data.JobCardScanner
         /// <summary>19.12.2026 dashboard drill-down: open (not Closed / Cancelled), closed, or mtPending
         /// (Material Transfer done, no Repair Bill yet) - the same rules as the Job Card dashboards.</summary>
         public string? StatusGroup { get; set; }
+        /// <summary>24.12.2026 dashboard "Job Cards by Service Head": only this service head ("Not set" = empty)</summary>
+        public string? ServiceHead { get; set; }
         public int PageIndex { get; set; } = 1;
         public int PageSize { get; set; } = 10;
     }

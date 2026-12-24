@@ -444,6 +444,14 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
                 .AsNoTracking().AsQueryable();
             if (group == "open") q = q.Where(j => j.Status != JcsJobCardStatus.Closed && j.Status != JcsJobCardStatus.Cancelled);
             else if (group == "closed") q = q.Where(j => j.Status == JcsJobCardStatus.Closed);
+            // 24.12.2026 dashboard "Job Cards by Service Head"
+            if (!string.IsNullOrWhiteSpace(f.ServiceHead))
+            {
+                var sh = f.ServiceHead.Trim();
+                q = sh.Equals("Not set", StringComparison.OrdinalIgnoreCase)
+                    ? q.Where(j => j.BaplServiceHeadName == null || j.BaplServiceHeadName.Trim() == "")
+                    : q.Where(j => j.BaplServiceHeadName != null && j.BaplServiceHeadName.Trim() == sh);
+            }
             if (!caller.IsAdmin || !string.IsNullOrWhiteSpace(f.DealerCode))
             {
                 var dealer = await ResolveDealerAsync(caller, f.DealerCode, true, ct);

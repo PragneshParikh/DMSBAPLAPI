@@ -71,6 +71,9 @@ namespace DMS_BAPL_Api.Controllers
             public string ProformaStatus { get; set; } = "Performa created";
             /// <summary>24.12.2026 B2B: some proforma bills of B2B job cards are DMS repair bills (/repair-bill-list), not JobCardScanner ones</summary>
             public bool ProformaInDms { get; set; }
+            /// <summary>24.12.2026 B2B split of the Proforma count: JobCardScanner repair bills / DMS repair bills (job cards)</summary>
+            public int RbProformaJcs { get; set; }
+            public int RbProformaDms { get; set; }
             /// <summary>24.12.2026 counter bills (/counter-bill) of the same dealers and dates</summary>
             public int CbBills { get; set; }
             public decimal CbValue { get; set; }
@@ -276,7 +279,7 @@ namespace DMS_BAPL_Api.Controllers
         /// </summary>
         [HttpGet("b2c-ids")]
         public async Task<IActionResult> B2cIds([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate, [FromQuery] string? status,
-            [FromQuery] string? dealerCode, CancellationToken ct = default)
+            [FromQuery] string? dealerCode, [FromQuery] string? serviceType = null, CancellationToken ct = default)
         {
             try
             {
@@ -289,6 +292,14 @@ namespace DMS_BAPL_Api.Controllers
                 var jobs = _context.JobCardHeaders.AsNoTracking().Where(j => j.IsDelete != true)
                     .Where(j => j.JobinDate != null ? j.JobinDate >= f && j.JobinDate <= t : j.CreatedDate >= from && j.CreatedDate < toExcl);
                 if (dealers != null) jobs = jobs.Where(j => j.DealerCode != null && dealers.Contains(j.DealerCode));
+                // 24.12.2026 dashboard "Job Cards by Service Type" ("Not set" = no service type)
+                if (!string.IsNullOrWhiteSpace(serviceType))
+                {
+                    var stName = serviceType.Trim();
+                    jobs = stName.Equals("Not set", StringComparison.OrdinalIgnoreCase)
+                        ? jobs.Where(j => j.ServicetypeNavigation == null || j.ServicetypeNavigation.ServiceTypeName == null || j.ServicetypeNavigation.ServiceTypeName.Trim() == "")
+                        : jobs.Where(j => j.ServicetypeNavigation != null && j.ServicetypeNavigation.ServiceTypeName != null && j.ServicetypeNavigation.ServiceTypeName.Trim() == stName);
+                }
 
                 var rows = jobs.Select(j => new
                 {
@@ -449,8 +460,12 @@ ORDER BY SUM(b.TotalAmount) DESC;"))
                     var pf = await Q($@"
 SELECT UPPER(CONVERT(nvarchar(50), b.JobCardId)), ISNULL(NULLIF(LTRIM(RTRIM(b.Status)),''), 'Draft'), b.TotalAmount
 FROM dbo.RepairBillDocs b LEFT JOIN dbo.Dealers d ON d.Id = b.DealerId
-WHERE {RbWhere} AND {DealerFilter} AND (b.Status LIKE '%proforma%' OR b.Status LIKE '%performa%');");
+WHERE {RbWhere} AND {DealerFilter} AND (b.Status LIKE '%proforma%' OR b.Status LIKE '%performa%')
+  -- 24.12.2026 only job cards NOT billed yet: a job card whose proforma was later billed is not counted
+  AND NOT EXISTS (SELECT 1 FROM dbo.RepairBillDocs b2
+                  WHERE b2.JobCardId = b.JobCardId AND ISNULL(b2.IsDeleted,0) = 0 AND b2.Status = 'Billed');");
                     foreach (var x in pf) { var id = S(x[0]); if (id != null) proformaJobs.Add(id); }
+                    r.RbProformaJcs = proformaJobs.Count;
                     r.RbProformaValue = pf.Sum(x => M(x[2]));
                     if (pf.Count > 0) r.ProformaStatus = S(pf[0][1]) ?? r.ProformaStatus;
 
@@ -498,14 +513,17 @@ ORDER BY b.CreatedAt DESC;"))
                 var toExclDms = to.AddDays(1);
                 var dmsPf = _context.RepairBillHeaders.AsNoTracking()
                     .Where(b => b.IsDelete != true && b.B2BJobCardId != null && b.RepairbillStatus == "Performa created"
-                             && b.CreatedDate >= from && b.CreatedDate < toExclDms);
+                             && b.CreatedDate >= from && b.CreatedDate < toExclDms
+                             // 24.12.2026 not billed yet
+                             && !_context.RepairBillHeaders.Any(b2 => b2.IsDelete != true && b2.B2BJobCardId == b.B2BJobCardId && b2.RepairbillStatus == "Billed"));
                 if (dealers != null) dmsPf = dmsPf.Where(b => b.DealerCode != null && dealers.Contains(b.DealerCode));
                 var dmsPfRows = await dmsPf.Select(b => new { b.B2BJobCardId, Net = b.TotalNetAmount ?? 0 }).ToListAsync(ct);
+                r.RbProformaDms = dmsPfRows.Select(x => x.B2BJobCardId).Distinct().Count();
                 foreach (var x in dmsPfRows) proformaJobs.Add(x.B2BJobCardId!.Value.ToString().ToUpperInvariant());
                 if (dmsPfRows.Count > 0)
                 {
                     r.ProformaInDms = true;
-                    r.ProformaStatus = "Performa created";
+                    if (r.RbProformaJcs == 0) r.ProformaStatus = "Performa created";
                     r.RbProformaValue += Math.Round(dmsPfRows.Sum(x => x.Net), 2);
                 }
                 r.RbProforma = proformaJobs.Count;

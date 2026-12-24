@@ -131,7 +131,7 @@ namespace DMS_BAPL_Api.Controllers
 
                 // 24.12.2026 term = typed text (3+ characters): only matching chassis / reg nos, answered quickly
                 var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle,
-                    string.IsNullOrWhiteSpace(term) || term.Trim().Length < 3 ? null : term);
+                    string.IsNullOrWhiteSpace(term) || term.Trim().Length < 2 ? null : term);   // 24.12.2026 from 2 characters
 
                 //if (data == null || !data.Any())
                 //{
