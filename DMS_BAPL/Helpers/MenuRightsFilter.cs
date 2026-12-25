@@ -39,7 +39,7 @@ namespace DMS_BAPL_Api.Security
         {
             "Auth", "Menu", "MenuRights", "EmployeeMenuRights", "RoleWiseMenuRight", "MenuMasterAdmin", "UserRole",
             "SupportTickets", "ApplicationPermissions", "ImportProgress", "Files", "Seed",
-            "DashboardSales", "DashboardWorkshop", "DashboardJobCard"
+            "DashboardSales", "DashboardWorkshop", "DashboardJobCard", "DealerEmployeeRights"
         };
 
         private readonly IMenuPermissionResolver _resolver;
@@ -69,9 +69,12 @@ namespace DMS_BAPL_Api.Security
             int.TryParse(http.Request.Headers[MenuHeader].FirstOrDefault(), out var menuId);
             if (menuId <= 0)
             {
-                // reads from pages outside Role Menu Rights (overview, profile ...) stay open; a change must name its page
-                if (method == "GET") { await next(); return; }
-                if (Refuse(ctx, ad, menuId, 0, "Open this page from the menu and try again.")) return;
+                // 25.12.2026 no page id: the call comes from a screen outside Role Menu Rights (Overview dashboard, header,
+                // notifications, profile, login history ...). Those screens also POST (filters, searches, mark-as-read),
+                // so the call is let through and only logged - page rights are checked when the call names its page.
+                if (method != "GET")
+                    _log.LogInformation("MenuRights: {Method} {Controller}.{Action} without page id (X-Menu-Id) - allowed",
+                        method, ad.ControllerName, ad.ActionName);
                 await next(); return;
             }
 

@@ -3,6 +3,9 @@ using DMS_BAPL_Data.Repositories.DealerManagerRepo;
 using DMS_BAPL_Data.Services.MenuMasterService;
 using DMS_BAPL_Utils.Helpers;
 using Microsoft.AspNetCore.Mvc;
+using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Services.MenuRightsService;
+using Microsoft.EntityFrameworkCore;
 
 namespace DMS_BAPL_Api.Controllers
 {
@@ -17,11 +20,17 @@ namespace DMS_BAPL_Api.Controllers
         // already uses for the identical roleId -> granted-forms lookup.
         private readonly IDealerManagerRepo _dealerManagerRepo;
 
-        public MenuController(IMenuService menuService, ILogger<MenuController> logger, IDealerManagerRepo dealerManagerRepo)
+        private readonly IMenuPermissionResolver _resolver;
+        private readonly BapldmsvadContext _db;
+
+        public MenuController(IMenuService menuService, ILogger<MenuController> logger, IDealerManagerRepo dealerManagerRepo,
+                              IMenuPermissionResolver resolver, BapldmsvadContext db)
         {
             _menuService = menuService;
             _logger = logger;
             _dealerManagerRepo = dealerManagerRepo;
+            _resolver = resolver;
+            _db = db;
         }
 
         /// <summary>
@@ -68,6 +77,26 @@ namespace DMS_BAPL_Api.Controllers
         /// "LocationRoleId" claim a Location Login JWT carries, and resolves
         /// that role's granted forms via GetMenuAccessByRoleIdAsync.
         /// </summary>
+        /// <summary>sidebar groups from the employee's own rights; null when he has none (location role applies)</summary>
+        private async Task<List<object>?> OwnEmployeeGroupsAsync()
+        {
+            // location login or own login account of a dealer's employee - null when he has no own rights
+            var rights = await _resolver.DealerEmployeeRightsAsync(User);
+            if (rights == null) return null;
+            var menus = await _db.MenuMasters.AsNoTracking().OrderBy(m => m.SerialNo).ToListAsync();
+            return menus.Where(m => m.ParentMenuId == null)
+                .Select(top => new
+                {
+                    TopMenuId = top.Id,
+                    TopMenuName = top.MenuName,
+                    Items = menus.Where(s => s.ParentMenuId == top.Id && (rights.GetValueOrDefault(s.Id) & 1) == 1)
+                        .Select(s => new { SubMenuId = s.Id, MenuName = s.MenuName, PathName = s.PathName, ModuleName = s.ModuleName, IsGranted = true })
+                        .ToList()
+                })
+                .Where(g => g.Items.Count > 0)
+                .Cast<object>().ToList();
+        }
+
         [HttpGet("my-access")]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
@@ -75,6 +104,10 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                // 25.12.2026 an employee with his own rights (given by the dealer on /employee-rights): exactly those pages
+                var own = await OwnEmployeeGroupsAsync();
+                if (own != null) return Ok(new { roleId = (string?)null, groups = own });
+
                 var roleId = User.FindFirst("LocationRoleId")?.Value;
 
                 if (string.IsNullOrWhiteSpace(roleId))
