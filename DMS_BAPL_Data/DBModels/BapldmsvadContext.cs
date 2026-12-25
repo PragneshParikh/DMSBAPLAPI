@@ -4981,6 +4981,13 @@ public partial class BapldmsvadContext : DbContext
 
     public virtual DbSet<BgEmployeeMaster> BgEmployeeMasters { get; set; }
 
+    public virtual DbSet<B2BHistoricalJobCard> B2BHistoricalJobCards { get; set; }
+    public virtual DbSet<B2BMaterialTransferDoc> B2BMaterialTransferDocs { get; set; }
+    public virtual DbSet<B2BMaterialTransferDocItem> B2BMaterialTransferDocItems { get; set; }
+
+    public virtual DbSet<B2BHistoricalRepairBillDoc> B2BHistoricalRepairBillDocs { get; set; }
+    public virtual DbSet<B2BHistoricalRepairBillDocItem> B2BHistoricalRepairBillDocItems { get; set; }
+
     public virtual DbSet<BgEmployeeProfileMapping> BgEmployeeProfileMappings { get; set; }
 
     public virtual DbSet<BgEmployeeRoleMapping> BgEmployeeRoleMappings { get; set; }
@@ -10448,6 +10455,29 @@ public partial class BapldmsvadContext : DbContext
         });
 
 
+        modelBuilder.Entity<B2BMaterialTransferDoc>(entity =>
+        {
+            entity.ToTable("B2B_Historical_MaterialTransferDocs", "dbo");
+            entity.HasKey(e => e.Id);
+        });
+
+        modelBuilder.Entity<B2BMaterialTransferDocItem>(entity =>
+        {
+            entity.ToTable("B2B_Historical_MaterialTransferDocItems", "dbo");
+            entity.HasKey(e => e.Id);
+        });
+
+        modelBuilder.Entity<B2BHistoricalRepairBillDoc>(entity =>
+        {
+            entity.ToTable("B2B_Historical_RepairBillDocs", "dbo");
+            entity.HasKey(e => e.Id);
+        });
+
+        modelBuilder.Entity<B2BHistoricalRepairBillDocItem>(entity =>
+        {
+            entity.ToTable("B2B_Historical_RepairBillDocItems", "dbo");
+            entity.HasKey(e => e.Id);
+        });
 
 
         OnModelCreatingPartial(modelBuilder);

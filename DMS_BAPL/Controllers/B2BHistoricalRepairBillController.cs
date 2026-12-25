@@ -1,0 +1,293 @@
+﻿using System.Security.Claims;
+using DMS_BAPL_Data.DBModels;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace DMS_BAPL_Api.Controllers
+{
+    [Route("api/b2b-historical-repair-bill")]
+    [ApiController]
+    public class B2BHistoricalRepairBillController : ControllerBase
+    {
+        private readonly BapldmsvadContext _context;
+        private readonly ILogger<B2BHistoricalRepairBillController> _logger;
+
+        public B2BHistoricalRepairBillController(
+            BapldmsvadContext context,
+            ILogger<B2BHistoricalRepairBillController> logger)
+        {
+            _context = context;
+            _logger = logger;
+        }
+
+        private bool IsAdmin()
+        {
+            var adminRoles = new[] { "superadmin", "admin", "administrator" };
+            return User?.Claims.Any(c => c.Type == ClaimTypes.Role &&
+                       adminRoles.Contains(c.Value.Trim().ToLower())) == true;
+        }
+
+        [HttpGet("list")]
+        public async Task<IActionResult> List(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? searchText = null,
+            [FromQuery] int pageIndex = 1,
+            [FromQuery] int pageSize = 100)
+        {
+            try
+            {
+                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                pageIndex = Math.Max(1, pageIndex);
+                pageSize = Math.Clamp(pageSize, 10, 500);
+
+                DateOnly? from = fromDate.HasValue ? DateOnly.FromDateTime(fromDate.Value) : null;
+                DateOnly? to = toDate.HasValue ? DateOnly.FromDateTime(toDate.Value) : null;
+
+                var query = _context.B2BHistoricalRepairBillDocs
+                    .AsNoTracking()
+                    .Where(h => !h.IsDeleted);
+
+                if (from.HasValue)
+                    query = query.Where(h => h.BillDate >= from.Value);
+                if (to.HasValue)
+                    query = query.Where(h => h.BillDate <= to.Value);
+                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
+                    query = query.Where(h => h.DealerId == dealerId.Value);
+
+                if (!string.IsNullOrWhiteSpace(searchText))
+                {
+                    var term = searchText.Trim();
+                    query = query.Where(h =>
+                        h.BillNumber.Contains(term) ||
+                        h.PartyName.Contains(term) ||
+                        (h.RegNo != null && h.RegNo.Contains(term)) ||
+                        (h.ChassisNo != null && h.ChassisNo.Contains(term)) ||
+                        _context.B2BHistoricalRepairBillDocItems.Any(i =>
+                            i.RepairBillDocId == h.Id &&
+                            (i.ItemCode.Contains(term) || i.ItemDescription.Contains(term))
+                        )
+                    );
+                }
+
+                var totalRecords = await query.CountAsync();
+
+                var data = await query
+                    .OrderByDescending(h => h.BillDate)
+                    .ThenByDescending(h => h.CreatedAt)
+                    .Skip((pageIndex - 1) * pageSize)
+                    .Take(pageSize)
+                    .Select(h => new
+                    {
+                        h.Id,
+                        h.BillNumber,
+                        h.DealerId,
+                        h.JobCardId,
+                        h.CustomerId,
+                        h.VehicleId,
+                        h.PartyName,
+                        h.RegNo,
+                        h.ChassisNo,
+                        h.Location,
+                        h.BillType,
+                        h.IssueType,
+                        h.Status,
+                        h.TaxableAmount,
+                        h.CgstAmount,
+                        h.SgstAmount,
+                        h.IgstAmount,
+                        h.TotalAmount,
+                        h.Remarks,
+                        h.CreatedById,
+                        h.CreatedAt,
+                        h.BillDate,
+                        h.InsuranceCompanyName,
+                        h.InsuranceDescription,
+                        h.SurveyorName,
+                        h.SurveyorContactNumber,
+                        h.PolicyNo,
+                        h.InsuranceValidTill,
+                        h.ZeroDepreciation,
+                        h.TotalDiscount,
+                        h.AmountReceived,
+                        h.IsDeleted,
+                        h.UpdatedById,
+                        h.UpdatedAt
+                    })
+                    .ToListAsync();
+
+                return Ok(new { totalRecords, pageIndex, pageSize, data });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error loading B2B historical repair bills");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("details-by-bills")]
+        public async Task<IActionResult> GetDetailsByBills([FromBody] Guid[] docIds)
+        {
+            try
+            {
+                if (docIds == null || docIds.Length == 0)
+                    return Ok(new { items = new List<object>() });
+
+                var items = await _context.B2BHistoricalRepairBillDocItems
+                    .AsNoTracking()
+                    .Where(i => docIds.Contains(i.RepairBillDocId))
+                    .Select(i => new
+                    {
+                        i.Id,
+                        i.RepairBillDocId,
+                        i.ItemType,
+                        i.ItemCode,
+                        i.ItemDescription,
+                        i.HsnCode,
+                        i.Qty,
+                        i.Rate,
+                        i.CgstPct,
+                        i.SgstPct,
+                        i.IgstPct,
+                        i.TaxableAmount,
+                        i.CgstAmount,
+                        i.SgstAmount,
+                        i.IgstAmount,
+                        i.TotalAmount,
+                        i.DiscountType,
+                        i.DiscountValue,
+                        i.IssueType,
+                        i.ExtendedBatteryWarrantySchemeId,
+                        i.IsUnderExtendedWarranty
+                    })
+                    .ToListAsync();
+
+                return Ok(new { items });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error loading B2B historical repair bill items");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
+        [HttpGet("export-excel")]
+        public async Task<IActionResult> ExportExcel(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? searchText = null)
+        {
+            try
+            {
+                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                DateOnly? from = fromDate.HasValue ? DateOnly.FromDateTime(fromDate.Value) : null;
+                DateOnly? to = toDate.HasValue ? DateOnly.FromDateTime(toDate.Value) : null;
+
+                var docQuery = _context.B2BHistoricalRepairBillDocs
+                    .AsNoTracking()
+                    .Where(h => !h.IsDeleted);
+
+                if (from.HasValue)
+                    docQuery = docQuery.Where(h => h.BillDate >= from.Value);
+                if (to.HasValue)
+                    docQuery = docQuery.Where(h => h.BillDate <= to.Value);
+                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
+                    docQuery = docQuery.Where(h => h.DealerId == dealerId.Value);
+
+                if (!string.IsNullOrWhiteSpace(searchText))
+                {
+                    var term = searchText.Trim();
+                    docQuery = docQuery.Where(h =>
+                        h.BillNumber.Contains(term) ||
+                        h.PartyName.Contains(term) ||
+                        (h.RegNo != null && h.RegNo.Contains(term)) ||
+                        (h.ChassisNo != null && h.ChassisNo.Contains(term)) ||
+                        _context.B2BHistoricalRepairBillDocItems.Any(i =>
+                            i.RepairBillDocId == h.Id &&
+                            (i.ItemCode.Contains(term) || i.ItemDescription.Contains(term))
+                        )
+                    );
+                }
+
+                var exportData = await (
+                    from d in docQuery
+                    join i in _context.B2BHistoricalRepairBillDocItems.AsNoTracking()
+                        on d.Id equals i.RepairBillDocId into itemGroup
+                    from item in itemGroup.DefaultIfEmpty()
+                    orderby d.BillDate descending, d.Id
+                    select new
+                    {
+                        d.Id,
+                        d.BillNumber,
+                        d.DealerId,
+                        d.JobCardId,
+                        d.CustomerId,
+                        d.VehicleId,
+                        d.PartyName,
+                        d.RegNo,
+                        d.ChassisNo,
+                        d.Location,
+                        d.BillType,
+                        DocIssueType = d.IssueType,
+                        d.Status,
+                        DocTaxableAmount = d.TaxableAmount,
+                        DocCgstAmount = d.CgstAmount,
+                        DocSgstAmount = d.SgstAmount,
+                        DocIgstAmount = d.IgstAmount,
+                        DocTotalAmount = d.TotalAmount,
+                        d.Remarks,
+                        d.CreatedById,
+                        d.CreatedAt,
+                        d.BillDate,
+                        d.InsuranceCompanyName,
+                        d.InsuranceDescription,
+                        d.SurveyorName,
+                        d.SurveyorContactNumber,
+                        d.PolicyNo,
+                        d.InsuranceValidTill,
+                        d.ZeroDepreciation,
+                        d.TotalDiscount,
+                        d.AmountReceived,
+                        d.IsDeleted,
+                        d.UpdatedById,
+                        d.UpdatedAt,
+                        ItemId = item != null ? (Guid?)item.Id : null,
+                        RepairBillDocId = item != null ? (Guid?)item.RepairBillDocId : null,
+                        item.ItemType,
+                        item.ItemCode,
+                        item.ItemDescription,
+                        item.HsnCode,
+                        item.Qty,
+                        item.Rate,
+                        item.CgstPct,
+                        item.SgstPct,
+                        item.IgstPct,
+                        ItemTaxableAmount = item != null ? (decimal?)item.TaxableAmount : null,
+                        ItemCgstAmount = item != null ? (decimal?)item.CgstAmount : null,
+                        ItemSgstAmount = item != null ? (decimal?)item.SgstAmount : null,
+                        ItemIgstAmount = item != null ? (decimal?)item.IgstAmount : null,
+                        ItemTotalAmount = item != null ? (decimal?)item.TotalAmount : null,
+                        item.DiscountType,
+                        item.DiscountValue,
+                        ItemIssueType = item != null ? item.IssueType : null,
+                        item.ExtendedBatteryWarrantySchemeId,
+                        item.IsUnderExtendedWarranty
+                    }
+                ).ToListAsync();
+
+                return Ok(exportData);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error exporting B2B historical repair bills");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+    }
+}

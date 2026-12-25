@@ -1,0 +1,241 @@
+﻿using System.Security.Claims;
+using DMS_BAPL_Data.DBModels;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace DMS_BAPL_Api.Controllers
+{
+    [Route("api/b2b-historical-material-transfer")]
+    [ApiController]
+    public class B2BHistoricalMaterialTransferController : ControllerBase
+    {
+        private readonly BapldmsvadContext _context;
+        private readonly ILogger<B2BHistoricalMaterialTransferController> _logger;
+
+        public B2BHistoricalMaterialTransferController(
+            BapldmsvadContext context,
+            ILogger<B2BHistoricalMaterialTransferController> logger)
+        {
+            _context = context;
+            _logger = logger;
+        }
+
+        private bool IsAdmin()
+        {
+            var adminRoles = new[] { "superadmin", "admin", "administrator" };
+            return User?.Claims.Any(c => c.Type == ClaimTypes.Role &&
+                       adminRoles.Contains(c.Value.Trim().ToLower())) == true;
+        }
+
+        [HttpGet("list")]
+        public async Task<IActionResult> List(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? itemDescription = null,
+            [FromQuery] int pageIndex = 1,
+            [FromQuery] int pageSize = 100)
+        {
+            try
+            {
+                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                pageIndex = Math.Max(1, pageIndex);
+                pageSize = Math.Clamp(pageSize, 10, 500);
+
+                DateTime? from = fromDate?.Date;
+                DateTime? toExclusive = toDate?.Date.AddDays(1);
+
+                var query = _context.B2BMaterialTransferDocs.AsNoTracking();
+
+                if (from.HasValue)
+                    query = query.Where(h => h.TransferDate >= from.Value);
+                if (toExclusive.HasValue)
+                    query = query.Where(h => h.TransferDate < toExclusive.Value);
+                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
+                    query = query.Where(h => h.DealerId == dealerId.Value);
+
+                if (!string.IsNullOrWhiteSpace(itemDescription))
+                {
+                    var search = itemDescription.Trim();
+                    query = query.Where(h => _context.B2BMaterialTransferDocItems.Any(i =>
+                        i.MaterialTransferDocId == h.Id &&
+                        ((i.ItemCode != null && i.ItemCode.Contains(search)) ||
+                         (i.ItemDescription != null && i.ItemDescription.Contains(search)))
+                    ));
+                }
+
+                var totalRecords = await query.CountAsync();
+
+                var data = await query
+                    .OrderByDescending(h => h.TransferDate)
+                    .ThenByDescending(h => h.CreatedAt)
+                    .Skip((pageIndex - 1) * pageSize)
+                    .Take(pageSize)
+                    .Select(h => new
+                    {
+                        h.Id,
+                        h.TransferNumber,
+                        h.DealerId,
+                        h.JobCardId,
+                        h.Location,
+                        h.TransferType,
+                        h.IssueType,
+                        h.PartyName,
+                        h.Status,
+                        h.TotalAmount,
+                        h.Remarks,
+                        h.CreatedById,
+                        h.CreatedAt,
+                        h.TransferDate,
+                        h.TechnicianId,
+                        h.UpdatedAt
+                    })
+                    .ToListAsync();
+
+                return Ok(new { totalRecords, pageIndex, pageSize, data });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error loading B2B historical material transfers");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("details-by-transfers")]
+        public async Task<IActionResult> GetDetailsByTransfers([FromBody] Guid[] docIds)
+        {
+            try
+            {
+                if (docIds == null || docIds.Length == 0)
+                    return Ok(new { items = new List<object>() });
+
+                var items = await _context.B2BMaterialTransferDocItems
+                    .AsNoTracking()
+                    .Where(i => docIds.Contains(i.MaterialTransferDocId))
+                    .Select(i => new
+                    {
+                        i.Id,
+                        i.MaterialTransferDocId,
+                        i.PartId,
+                        i.ItemCode,
+                        i.ItemDescription,
+                        i.Qty,
+                        i.Rate,
+                        i.Amount,
+                        i.RackNo,
+                        i.Bin,
+                        i.SerialNo,
+                        i.Mrp,
+                        i.ValidDays,
+                        i.ItemReceived,
+                        i.IssueType,
+                        i.HsnCode,
+                        i.DiscountType,
+                        i.DiscountValue,
+                        i.ItemType,
+                        i.TechnicianId
+                    })
+                    .ToListAsync();
+
+                return Ok(new { items });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error loading B2B historical material transfer items");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+
+        [HttpGet("export-excel")]
+        public async Task<IActionResult> ExportExcel(
+            [FromQuery] DateTime? fromDate,
+            [FromQuery] DateTime? toDate,
+            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? itemDescription = null)
+        {
+            try
+            {
+                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                DateTime? from = fromDate?.Date;
+                DateTime? toExclusive = toDate?.Date.AddDays(1);
+
+                var docQuery = _context.B2BMaterialTransferDocs.AsNoTracking();
+
+                if (from.HasValue)
+                    docQuery = docQuery.Where(h => h.TransferDate >= from.Value);
+                if (toExclusive.HasValue)
+                    docQuery = docQuery.Where(h => h.TransferDate < toExclusive.Value);
+                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
+                    docQuery = docQuery.Where(h => h.DealerId == dealerId.Value);
+
+                if (!string.IsNullOrWhiteSpace(itemDescription))
+                {
+                    var search = itemDescription.Trim();
+                    docQuery = docQuery.Where(h => _context.B2BMaterialTransferDocItems.Any(i =>
+                        i.MaterialTransferDocId == h.Id &&
+                        ((i.ItemCode != null && i.ItemCode.Contains(search)) ||
+                         (i.ItemDescription != null && i.ItemDescription.Contains(search)))
+                    ));
+                }
+
+                var exportData = await (
+                    from d in docQuery
+                    join i in _context.B2BMaterialTransferDocItems.AsNoTracking()
+                        on d.Id equals i.MaterialTransferDocId into itemGroup
+                    from item in itemGroup.DefaultIfEmpty()
+                    orderby d.TransferDate descending, d.Id, item != null ? item.Id : Guid.Empty
+                    select new
+                    {
+                        d.Id,
+                        d.TransferNumber,
+                        d.DealerId,
+                        d.JobCardId,
+                        d.Location,
+                        d.TransferType,
+                        DocIssueType = d.IssueType,
+                        d.PartyName,
+                        d.Status,
+                        d.TotalAmount,
+                        d.Remarks,
+                        d.CreatedById,
+                        d.CreatedAt,
+                        d.TransferDate,
+                        DocTechnicianId = d.TechnicianId,
+                        d.UpdatedAt,
+                        ItemId = item != null ? (Guid?)item.Id : null,
+                        item.MaterialTransferDocId,
+                        item.PartId,
+                        item.ItemCode,
+                        item.ItemDescription,
+                        item.Qty,
+                        item.Rate,
+                        item.Amount,
+                        item.RackNo,
+                        item.Bin,
+                        item.SerialNo,
+                        item.Mrp,
+                        item.ValidDays,
+                        item.ItemReceived,
+                        ItemIssueType = item != null ? item.IssueType : null,
+                        item.HsnCode,
+                        item.DiscountType,
+                        item.DiscountValue,
+                        item.ItemType,
+                        ItemTechnicianId = item != null ? item.TechnicianId : null
+                    }
+                ).ToListAsync();
+
+                return Ok(exportData);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error exporting B2B historical material transfers");
+                return StatusCode(500, new { message = ex.Message });
+            }
+        }
+    }
+}
