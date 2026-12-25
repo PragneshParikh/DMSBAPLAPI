@@ -181,30 +181,80 @@ namespace DMSBAPLAPI.Controllers
                 return StatusCode(500, new { message = $"GetList error: {detail}" });
             }
         }
-        private static async Task<List<string>?> ReadCsvRecordAsync(StreamReader sr)
+        //private static async Task<List<string>?> ReadCsvRecordAsync(StreamReader sr)
+        //{
+        //    var fields = new List<string>();
+        //    var field = new StringBuilder();
+        //    bool inQuotes = false;
+        //    bool anyRead = false;
+        //    var buf = new char[1];
+
+        //    while (await sr.ReadAsync(buf, 0, 1) > 0)
+        //    {
+        //        anyRead = true;
+        //        char c = buf[0];
+
+        //        if (c == '"')
+        //        {
+        //            if (inQuotes && sr.Peek() == '"')
+        //            {
+        //                await sr.ReadAsync(buf, 0, 1);
+        //                field.Append('"');
+        //            }
+        //            else
+        //            {
+        //                inQuotes = !inQuotes;
+        //            }
+        //        }
+        //        else if (c == ',' && !inQuotes)
+        //        {
+        //            fields.Add(field.ToString());
+        //            field.Clear();
+        //        }
+        //        else if ((c == '\n' || c == '\r') && !inQuotes)
+        //        {
+        //            if (c == '\r' && sr.Peek() == '\n')
+        //                await sr.ReadAsync(buf, 0, 1);
+
+        //            if (fields.Count == 0 && field.Length == 0)
+        //            {
+        //                field.Clear();
+        //                continue;
+        //            }
+
+        //            fields.Add(field.ToString());
+        //            return fields;
+        //        }
+        //        else
+        //        {
+        //            field.Append(c);
+        //        }
+        //    }
+
+        //    if (!anyRead && fields.Count == 0 && field.Length == 0)
+        //        return null;
+
+        //    fields.Add(field.ToString());
+        //    return fields;
+        //}
+
+        private static List<string>? ReadCsvRecord(StreamReader sr)
         {
             var fields = new List<string>();
             var field = new StringBuilder();
             bool inQuotes = false;
             bool anyRead = false;
-            var buf = new char[1];
+            int ch;
 
-            while (await sr.ReadAsync(buf, 0, 1) > 0)
+            while ((ch = sr.Read()) != -1)
             {
                 anyRead = true;
-                char c = buf[0];
+                char c = (char)ch;
 
                 if (c == '"')
                 {
-                    if (inQuotes && sr.Peek() == '"')
-                    {
-                        await sr.ReadAsync(buf, 0, 1);
-                        field.Append('"');
-                    }
-                    else
-                    {
-                        inQuotes = !inQuotes;
-                    }
+                    if (inQuotes && sr.Peek() == '"') { sr.Read(); field.Append('"'); }
+                    else inQuotes = !inQuotes;
                 }
                 else if (c == ',' && !inQuotes)
                 {
@@ -213,27 +263,15 @@ namespace DMSBAPLAPI.Controllers
                 }
                 else if ((c == '\n' || c == '\r') && !inQuotes)
                 {
-                    if (c == '\r' && sr.Peek() == '\n')
-                        await sr.ReadAsync(buf, 0, 1);
-
-                    if (fields.Count == 0 && field.Length == 0)
-                    {
-                        field.Clear();
-                        continue;
-                    }
-
+                    if (c == '\r' && sr.Peek() == '\n') sr.Read();
+                    if (fields.Count == 0 && field.Length == 0) continue;
                     fields.Add(field.ToString());
                     return fields;
                 }
-                else
-                {
-                    field.Append(c);
-                }
+                else field.Append(c);
             }
 
-            if (!anyRead && fields.Count == 0 && field.Length == 0)
-                return null;
-
+            if (!anyRead && fields.Count == 0 && field.Length == 0) return null;
             fields.Add(field.ToString());
             return fields;
         }
@@ -270,18 +308,36 @@ namespace DMSBAPLAPI.Controllers
                 {
                     if (batch.Count == 0) return;
 
-                    var keys = batch
-                        .Select(x => (x.DealerCode, x.LocationCode, x.BillNo, x.Type, x.Date))
-                        .Distinct();
+                    //var keys = batch
+                    //    .Select(x => (x.DealerCode, x.LocationCode, x.BillNo, x.Type, x.Date))
+                    //    .Distinct();
 
-                    foreach (var k in keys)
+                    //foreach (var k in keys)
+                    //{
+                    //    if (!replaced.Add(k)) continue;
+                    //    var (dc, loc, bill, type, date) = k;
+
+                    //    await _context.DmsDealerInvoiceReports
+                    //        .Where(x => x.DealerCode == dc && x.LocationCode == loc &&
+                    //                    x.BillNo == bill && x.Type == type && x.Date == date)
+                    //        .ExecuteDeleteAsync();
+                    //}
+
+                    var groups = batch.GroupBy(x => (x.DealerCode, x.LocationCode, x.Type, x.Date));
+
+                    foreach (var g in groups)
                     {
-                        if (!replaced.Add(k)) continue;
-                        var (dc, loc, bill, type, date) = k;
+                        var (dc, loc, type, date) = g.Key;
+
+                        var bills = g.Select(x => x.BillNo).Distinct()
+                                     .Where(b => replaced.Add((dc, loc, b, type, date)))
+                                     .ToList();
+                        if (bills.Count == 0) continue;
 
                         await _context.DmsDealerInvoiceReports
                             .Where(x => x.DealerCode == dc && x.LocationCode == loc &&
-                                        x.BillNo == bill && x.Type == type && x.Date == date)
+                                        x.Type == type && x.Date == date &&
+                                        bills.Contains(x.BillNo))
                             .ExecuteDeleteAsync();
                     }
 
@@ -369,7 +425,8 @@ namespace DMSBAPLAPI.Controllers
                     bool isFirst = true;
                     List<string>? cols;
 
-                    while ((cols = await ReadCsvRecordAsync(reader)) != null)
+                    //while ((cols = await ReadCsvRecordAsync(reader)) != null)
+                    while ((cols = ReadCsvRecord(reader)) != null)
                     {
                         if (isFirst)
                         {
