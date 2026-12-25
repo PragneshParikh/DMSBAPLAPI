@@ -3,6 +3,7 @@ using DMS_BAPL_Data.Helpers;
 using DMS_BAPL_Data.Repositories.MenuRightsRepo;
 using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,7 @@ namespace DMS_BAPL_Api.Controllers
     ///   GET    api/menu-rights/employee/{employeeId}?roleId= menu tree with his rights (his own, or the role's if none)
     ///   POST   api/menu-rights/employee/save                 { employeeId, rights:[{menuId, subMenuId, permission}] }
     ///   DELETE api/menu-rights/employee/{employeeId}         remove his own rights -> he uses the role rights again
-    /// Table: dbo.BgEmployeeMenuRight (docs/BgEmployeeMenuRight.sql). Permission bits: View 1, Add 2, Edit 4, Delete 8, Print 16.
+    /// Table: dbo.BgEmployeeMenuRight (DMS_BAPL_Data/SqlScripts/BgEmployeeMenuRight.sql).
     /// </summary>
     [Route("api/menu-rights/employee")]
     [ApiController]
@@ -59,7 +60,7 @@ namespace DMS_BAPL_Api.Controllers
         [HttpGet("list")]
         public async Task<IActionResult> List([FromQuery] string roleId)
         {
-            var g = Guard(false); if (g != null) return g;
+            var g = Guard(true); if (g != null) return g;
             try
             {
                 var roleName = await _context.AspNetRoles.AsNoTracking()
@@ -85,7 +86,12 @@ namespace DMS_BAPL_Api.Controllers
                         .ToListAsync();
                     withOwn = ids.ToHashSet();
                 }
-                catch { tableReady = false; }
+                catch (Exception exception) when (
+                    exception.GetBaseException() is SqlException { Number: 208 } sqlException &&
+                    sqlException.Message.Contains("BgEmployeeMenuRight", StringComparison.OrdinalIgnoreCase))
+                {
+                    tableReady = false;
+                }
 
                 var data = employees
                     .OrderByDescending(e => e.IsActive).ThenBy(e => e.FirstName).ThenBy(e => e.LastName)
@@ -110,7 +116,7 @@ namespace DMS_BAPL_Api.Controllers
         [HttpGet("{employeeId:int}")]
         public async Task<IActionResult> Get(int employeeId, [FromQuery] string? roleId)
         {
-            var g = Guard(false); if (g != null) return g;
+            var g = Guard(true); if (g != null) return g;
             try
             {
                 var tree = await _rightsRepo.GetMenuTreeWithRightsAsync(roleId);
@@ -184,7 +190,7 @@ namespace DMS_BAPL_Api.Controllers
                 _logger.LogError(ex, "Save employee rights {EmployeeIds} failed", string.Join(",", empIds));
                 var msg = ex.GetBaseException().Message;
                 if (msg.Contains("BgEmployeeMenuRight", StringComparison.OrdinalIgnoreCase) && msg.Contains("Invalid object", StringComparison.OrdinalIgnoreCase))
-                    msg = "Table BgEmployeeMenuRight is missing - run docs/BgEmployeeMenuRight.sql on the database first.";
+                    msg = "Table BgEmployeeMenuRight is missing - run DMS_BAPL_Data/SqlScripts/BgEmployeeMenuRight.sql on the database first.";
                 return StatusCode(500, new { success = false, message = "Employee rights not saved: " + msg });
             }
         }

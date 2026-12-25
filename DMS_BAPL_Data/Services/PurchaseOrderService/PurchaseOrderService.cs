@@ -1,13 +1,15 @@
-﻿using DMS_BAPL_Data.CustomModel;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Data.Repositories.Color;
 using DMS_BAPL_Data.Repositories.DealerMasterRepository;
 using DMS_BAPL_Data.Repositories.itemMasterRepo;
 using DMS_BAPL_Data.Repositories.PurchaseOrderRepo;
 using DMS_BAPL_Data.Services.ExcelServices;
+using DMS_BAPL_Data.Services.SupportTickets;
 using DMS_BAPL_Utils.Constants;
 using DMS_BAPL_Utils.ViewModels;
 using DocumentFormat.OpenXml.Spreadsheet;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Org.BouncyCastle.Asn1.Crmf;
 using System;
@@ -28,14 +30,25 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         private readonly IColorMasterRepo _colorRepo;
         private readonly IitemMasterRepo _itemRepo;
         private readonly IExcelService _excelService;
+        private readonly ISupportTicketRepository _employeeRepository;
+        private readonly UserManager<ApplicationUser> _userManager;
 
-        public PurchaseOrderService(IPurchaseOrderRepo repo, IDealerMasterRepo dealerMasterRepo, IitemMasterRepo itemMaster, IColorMasterRepo colorMasterRepo, IExcelService excelService)
+        public PurchaseOrderService(
+            IPurchaseOrderRepo repo,
+            IDealerMasterRepo dealerMasterRepo,
+            IitemMasterRepo itemMaster,
+            IColorMasterRepo colorMasterRepo,
+            IExcelService excelService,
+            ISupportTicketRepository employeeRepository,
+            UserManager<ApplicationUser> userManager)
         {
             _repo = repo;
             _dealerRepo = dealerMasterRepo;
             _colorRepo = colorMasterRepo;
             _itemRepo = itemMaster;
             _excelService = excelService;
+            _employeeRepository = employeeRepository;
+            _userManager = userManager;
         }
 
         // ── Tax calculation ─────────────────────────────────────────────────
@@ -159,6 +172,8 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
 
                 string preferredFlag = dealerState == companyState ? "S" : "O";
                 bool isInterState = preferredFlag == "O";
+                var requiresApproval = IsB2BPartsPO(model.POType, model.TransactionType) &&
+                    IsMagnemiteDealer(dealer);
 
                 // Create PO Header
                 var po = new DBModels.PurchaseOrder
@@ -174,6 +189,9 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
                     LocCode = model.LocCode,
                     LedgerCode = model.LedgerCode,
                     Status = false,
+                    ApprovalStatus = requiresApproval ? "Pending" : "NotRequired",
+                    ApprovalRequestedBy = requiresApproval ? userId : null,
+                    ApprovalRequestedAt = requiresApproval ? DateTime.UtcNow : null,
 
                     SubOrderType = model.SubOrderType,
                     IsAgainstKit = model.IsAgainstKit,
@@ -280,6 +298,8 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
                 string companyState = StringConstants.CompanyLocation;
                 string preferredFlag = dealerState == companyState ? "S" : "O";
                 bool isInterState = preferredFlag == "O";
+                var requiresApproval = IsB2BPartsPO(model.POType, model.TransactionType) &&
+                    IsMagnemiteDealer(dealer);
 
                 // Create PO Header
                 var po = new DBModels.PurchaseOrder
@@ -291,7 +311,10 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
                     CreatedBy = model.CreatedBy,
                     CreatedDate = model.CreatedDate ?? DateTime.Now,
                     TransactionType = model.TransactionType,
-                    Status = false
+                    Status = false,
+                    ApprovalStatus = requiresApproval ? "Pending" : "NotRequired",
+                    ApprovalRequestedBy = requiresApproval ? model.CreatedBy : null,
+                    ApprovalRequestedAt = requiresApproval ? DateTime.UtcNow : null
                 };
 
                 await _repo.AddPOAsync(po);
@@ -403,16 +426,113 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         /// <summary>
         /// Retrieves all purchase orders.
         /// </summary>
-        public async Task<PagedResponse<PurchaseOrderResponseViewModel>> GetPOListAsync(string? dealerCode, string orderType, int pageIndex, int pageSize, PurchaseOrderSearchViewModel purchaseOrderSearchViewModel)
+        public async Task<PagedResponse<PurchaseOrderResponseViewModel>> GetPOListAsync(string? dealerCode, string orderType, int pageIndex, int pageSize, PurchaseOrderSearchViewModel purchaseOrderSearchViewModel, CancellationToken cancellationToken = default)
         {
             try
             {
-                return await _repo.GetPOListAsync(dealerCode, orderType, pageIndex, pageSize, purchaseOrderSearchViewModel);
+                return await _repo.GetPOListAsync(dealerCode, orderType, pageIndex, pageSize, purchaseOrderSearchViewModel, cancellationToken);
             }
             catch (Exception)
             {
                 throw;
             }
+        }
+
+        public async Task<PagedResponse<PurchaseOrderResponseViewModel>> GetPOApprovalQueueAsync(
+            string userId,
+            int pageIndex,
+            int pageSize,
+            string? status,
+            DateTime? fromDate,
+            DateTime? toDate,
+            string? search,
+            CancellationToken cancellationToken)
+        {
+            if (pageIndex < 1 || pageSize is < 1 or > 100)
+                throw new PartsPoApprovalValidationException("Page index must be positive and page size must be between 1 and 100.");
+            if (fromDate.HasValue && toDate.HasValue && fromDate.Value.Date > toDate.Value.Date)
+                throw new PartsPoApprovalValidationException("From date must be on or before To date.");
+
+            var superAdmin = await GetSuperAdminAsync(userId);
+            var generalManager = await GetGeneralManagerAsync(userId, cancellationToken);
+            if (superAdmin is null && generalManager is null)
+                throw new PartsPoApprovalForbiddenException("Only SuperAdmins and General Managers can view Parts PO approvals.");
+
+            var normalizedStatus = string.IsNullOrWhiteSpace(status) ||
+                string.Equals(status.Trim(), "All", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : status.Trim();
+            if (normalizedStatus is not null &&
+                normalizedStatus is not ("Pending" or "Approved" or "Rejected"))
+                throw new PartsPoApprovalValidationException("Status must be Pending, Approved, Rejected, or All.");
+
+            var magnemiteDealers = await _dealerRepo.GetAllDealersAsync("MAGNEMITE MOTO LLP");
+            var magnemiteCodes = magnemiteDealers
+                .Select(dealer => dealer.Dealercode)
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return await _repo.GetPOListAsync(
+                null,
+                "Spares",
+                pageIndex,
+                pageSize,
+                new PurchaseOrderSearchViewModel
+                {
+                    TransactionType = "B2B",
+                    ApprovalStatus = normalizedStatus,
+                    DateFrom = fromDate?.Date,
+                    DateTo = toDate?.Date,
+                    SearchTerm = string.IsNullOrWhiteSpace(search) ? null : search.Trim()
+                },
+                cancellationToken,
+                magnemiteCodes);
+        }
+
+        public async Task<PartsPoApprovalActionResult> DecidePOApprovalAsync(
+            string poNumber,
+            string userId,
+            string status,
+            string? reason,
+            CancellationToken cancellationToken)
+        {
+            if (await GetSuperAdminAsync(userId) is not null)
+                throw new PartsPoApprovalForbiddenException("SuperAdmins can view Parts PO approvals but cannot approve or reject them.");
+
+            var generalManager = await GetGeneralManagerAsync(userId, cancellationToken)
+                ?? throw new PartsPoApprovalForbiddenException("Only a General Manager can approve or reject a Parts PO.");
+
+            var normalizedStatus = status.Trim();
+            if (normalizedStatus is not ("Approved" or "Rejected"))
+                throw new PartsPoApprovalValidationException("Status must be Approved or Rejected.");
+
+            var normalizedReason = reason?.Trim();
+            if (normalizedStatus == "Rejected" && string.IsNullOrWhiteSpace(normalizedReason))
+                throw new PartsPoApprovalValidationException("A reason is required when rejecting a Parts PO.");
+            if (normalizedReason?.Length > 2000)
+                throw new PartsPoApprovalValidationException("The approval reason cannot exceed 2000 characters.");
+
+            var approvalState = await _repo.GetPOApprovalStateAsync(poNumber.Trim(), cancellationToken);
+            if (approvalState.Exists && !approvalState.RequiresApproval)
+                throw new PartsPoApprovalValidationException("Parts PO approval applies only to Magnemite dealers.");
+
+            var result = await _repo.DecidePOApprovalAsync(
+                poNumber.Trim(),
+                normalizedStatus,
+                normalizedStatus == "Rejected" ? normalizedReason : null,
+                userId,
+                generalManager.DisplayName,
+                DateTime.UtcNow,
+                cancellationToken);
+
+            return result switch
+            {
+                PurchaseOrderApprovalUpdateResult.Updated => PartsPoApprovalActionResult.Updated,
+                PurchaseOrderApprovalUpdateResult.NotFound => PartsPoApprovalActionResult.NotFound,
+                PurchaseOrderApprovalUpdateResult.Conflict => PartsPoApprovalActionResult.Conflict,
+                _ => throw new InvalidOperationException("Unsupported Parts PO approval result.")
+            };
         }
 
         // ── ERP two-way sync ────────────────────────────────────────────────
@@ -439,12 +559,19 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         //  * the reply has plain fields: succeed / soId / message (the page read ERP field names that were never returned)
         private static readonly ConcurrentDictionary<string, byte> ErpInFlight = new(StringComparer.OrdinalIgnoreCase);
 
-        public async Task<object> ConvertPOToERPJsonAsync(object erpObject)
+        public async Task<object> ConvertPOToERPJsonAsync(object erpObject, CancellationToken cancellationToken = default)
         {
             var (poNo, consignee) = TryGetSoHeader(erpObject);
             if (!string.IsNullOrWhiteSpace(poNo))
             {
-                var state = await _repo.GetSubmitStateAsync(poNo);
+                var approvalState = await _repo.GetPOApprovalStateAsync(poNo, cancellationToken);
+                if (approvalState.Exists &&
+                    approvalState.RequiresApproval &&
+                    !string.Equals(approvalState.ApprovalStatus, "Approved", StringComparison.OrdinalIgnoreCase))
+                    throw new PartsPoApprovalRequiredException(
+                        $"B2B Parts PO {poNo} must be approved by a General Manager before it can be submitted to ERP.");
+
+                var state = await _repo.GetSubmitStateAsync(poNo, cancellationToken);
                 if (state.Submitted)
                     return new { succeed = false, alreadySubmitted = true, soId = state.ReferenceNo,
                                  message = $"PO {poNo} is already submitted to ERP" + (string.IsNullOrWhiteSpace(state.ReferenceNo) ? "." : $" (SO {state.ReferenceNo}).") };
@@ -455,7 +582,7 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
 
             try
             {
-                var (rawResponse, erpPoNo, erpPoDate) = await SendToERP(erpObject);
+                var (rawResponse, erpPoNo, erpPoDate) = await SendToERP(erpObject, cancellationToken);
                 var (ok, soId, erpMessage) = ParseErpReply(rawResponse);
 
                 if (ok && !string.IsNullOrWhiteSpace(poNo))
@@ -788,7 +915,9 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         // at all, so there was no way to check what the ERP had returned.
         private static readonly HttpClient ErpHttp = new() { Timeout = TimeSpan.FromSeconds(120) };
 
-        private async Task<(string RawResponse, string? ErpPoNo, DateTime? ErpPoDate)> SendToERP(object erpObject)
+        private async Task<(string RawResponse, string? ErpPoNo, DateTime? ErpPoDate)> SendToERP(
+            object erpObject,
+            CancellationToken cancellationToken)
         {
             var client = ErpHttp;   // 02.12.2026 - one shared HttpClient (a new one per call is slow and leaks sockets)
 
@@ -802,10 +931,11 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
 
             var response = await client.PostAsync(
                 "https://uatbaplai-cpapc4h7gvdkfxh4.centralindia-01.azurewebsites.net/api/BAPLSOHeader",
-                content
+                content,
+                cancellationToken
             );
 
-            var rawResponse = await response.Content.ReadAsStringAsync();
+            var rawResponse = await response.Content.ReadAsStringAsync(cancellationToken);
 
             // Log BEFORE checking status - same fix applied to
             // WarrantyInvoiceController's ERP calls: a rejected/error
@@ -838,6 +968,41 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
             }
 
             return (rawResponse, erpPoNo, erpPoDate);
+        }
+
+        private static bool IsB2BPartsPO(string? orderType, string? transactionType) =>
+            string.Equals(orderType, "Spares", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(transactionType, "B2B", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsMagnemiteDealer(DealerMaster dealer) =>
+            dealer.Compname?.Contains("MAGNEMITE MOTO LLP", StringComparison.OrdinalIgnoreCase) == true;
+
+        private async Task<ApplicationUser?> GetSuperAdminAsync(string userId)
+        {
+            var user = await _userManager.FindByIdAsync(userId);
+            return user is not null && await _userManager.IsInRoleAsync(user, "SuperAdmin")
+                ? user
+                : null;
+        }
+
+        private async Task<SupportTicketWorkflowEmployee?> GetGeneralManagerAsync(
+            string userId,
+            CancellationToken cancellationToken)
+        {
+            var employees = await _employeeRepository.GetWorkflowEmployeesAsync(cancellationToken);
+            return employees.FirstOrDefault(employee =>
+                employee.UserId == userId && IsGeneralManager(employee.DesignationName));
+        }
+
+        private static bool IsGeneralManager(string designation)
+        {
+            var normalized = new string(designation
+                .Where(char.IsLetterOrDigit)
+                .Select(char.ToUpperInvariant)
+                .ToArray());
+            return normalized.Contains("GENERALMANAGER", StringComparison.Ordinal) &&
+                !normalized.Contains("ASSISTANT", StringComparison.Ordinal) &&
+                !normalized.Contains("DEPUTY", StringComparison.Ordinal);
         }
 
         public Task<object> GetOrderDetailsByItemCode(string itemCode, string dealerCode) => _repo.GetOrderDetailsByItemCode(itemCode, dealerCode);

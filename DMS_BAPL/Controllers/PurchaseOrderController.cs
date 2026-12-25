@@ -1,6 +1,8 @@
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.Services.PrefixService;
 using DMS_BAPL_Data.Services.PurchaseOrder;
+using DMS_BAPL_Api.Security;
 using DMS_BAPL_Utils.Constants;
 using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
@@ -61,7 +63,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<RoleWiseMenuRight>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult> GetPOList(string? dealerCode, string orderType, int pageIndex, int pageSize, [FromQuery] PurchaseOrderSearchViewModel purchaseOrderSearchViewModel)
+        public async Task<ActionResult> GetPOList(string? dealerCode, string orderType, int pageIndex, int pageSize, [FromQuery] PurchaseOrderSearchViewModel purchaseOrderSearchViewModel, CancellationToken cancellationToken)
         {
             try
             {
@@ -70,13 +72,102 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var result = await _purchaseOrderService.GetPOListAsync(dealerCode, orderType, pageIndex, pageSize, purchaseOrderSearchViewModel);
+                var result = await _purchaseOrderService.GetPOListAsync(dealerCode, orderType, pageIndex, pageSize, purchaseOrderSearchViewModel, cancellationToken);
 
                 return Ok(result);
             }
             catch (Exception ex)
             {
                 throw;
+            }
+        }
+
+        /// <summary>Lists B2B Parts Purchase Orders for SuperAdmin and General Manager review.</summary>
+        [HttpGet("approvals")]
+        [SkipMenuRights]
+        [ProducesResponseType(typeof(PagedResponse<PurchaseOrderResponseViewModel>), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
+        public async Task<ActionResult> GetPOApprovalQueue(
+            [FromQuery] int pageIndex = 1,
+            [FromQuery] int pageSize = 50,
+            [FromQuery] string? status = "Pending",
+            [FromQuery] DateTime? fromDate = null,
+            [FromQuery] DateTime? toDate = null,
+            [FromQuery] string? search = null,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(StringConstants.UserUnauthorized);
+
+            try
+            {
+                var result = await _purchaseOrderService.GetPOApprovalQueueAsync(
+                    userId, pageIndex, pageSize, status, fromDate, toDate, search, cancellationToken);
+                return Ok(result);
+            }
+            catch (PartsPoApprovalForbiddenException)
+            {
+                return Forbid();
+            }
+            catch (PartsPoApprovalValidationException exception)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Parts PO approval filter",
+                    Detail = exception.Message
+                });
+            }
+        }
+
+        /// <summary>Records a General Manager's approval or rejection of a B2B Parts Purchase Order.</summary>
+        [HttpPut("approvals/decision")]
+        [SkipMenuRights]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
+        public async Task<IActionResult> DecidePOApproval(
+            [FromBody] PartsPoApprovalDecisionRequest request,
+            CancellationToken cancellationToken)
+        {
+            var userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(StringConstants.UserUnauthorized);
+
+            try
+            {
+                var result = await _purchaseOrderService.DecidePOApprovalAsync(
+                    request.PoNumber, userId, request.Status, request.Reason, cancellationToken);
+                return result switch
+                {
+                    PartsPoApprovalActionResult.Updated => NoContent(),
+                    PartsPoApprovalActionResult.NotFound => NotFound(new ProblemDetails
+                    {
+                        Title = "Parts Purchase Order not found"
+                    }),
+                    PartsPoApprovalActionResult.Conflict => Conflict(new ProblemDetails
+                    {
+                        Title = "Parts Purchase Order is no longer pending approval"
+                    }),
+                    _ => throw new InvalidOperationException("Unsupported Parts PO approval result.")
+                };
+            }
+            catch (PartsPoApprovalForbiddenException)
+            {
+                return Forbid();
+            }
+            catch (PartsPoApprovalValidationException exception)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Parts PO approval decision",
+                    Detail = exception.Message
+                });
             }
         }
 
@@ -135,7 +226,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<RoleWiseMenuRight>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<IActionResult> ConvertPO([FromBody] object erpObject)
+        public async Task<IActionResult> ConvertPO([FromBody] object erpObject, CancellationToken cancellationToken)
         {
             try
             {
@@ -147,12 +238,20 @@ namespace DMS_BAPL_Api.Controllers
                 //if (string.IsNullOrEmpty(erpObject))
                 //    return BadRequest(StringConstants.PORequired);
 
-                var result = await _purchaseOrderService.ConvertPOToERPJsonAsync(erpObject);
+                var result = await _purchaseOrderService.ConvertPOToERPJsonAsync(erpObject, cancellationToken);
 
                 if (result == null)
                     return NotFound(StringConstants.PONotFound);
 
                 return Ok(result); // returns JSON
+            }
+            catch (PartsPoApprovalRequiredException exception)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "General Manager approval required",
+                    Detail = exception.Message
+                });
             }
             catch (Exception ex)
             {

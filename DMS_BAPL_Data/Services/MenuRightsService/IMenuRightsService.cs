@@ -13,6 +13,7 @@ namespace DMS_BAPL_Data.Services.MenuRightsService
 
         // Role-wise Menu Rights screen
         Task<List<MenuGroupViewModel>> GetMenuRightsForRole(string roleId);
+        Task<bool> IsGenericEmployeeRole(string roleId);
         Task SaveRoleMenuRights(SaveRoleMenuRightsRequest request, string updatedBy);
     }
 }

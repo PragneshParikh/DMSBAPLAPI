@@ -658,6 +658,7 @@ namespace DMS_BAPL_Api.Controllers
     public class AuthController : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager;
+        private readonly RoleManager<IdentityRole> _roleManager;
         private readonly SignInManager<ApplicationUser> _signInManager;
         private readonly IConfiguration _configuration;
         private readonly IEmailService _emailService;
@@ -675,12 +676,14 @@ namespace DMS_BAPL_Api.Controllers
         // verified here.
         //private static readonly PasswordHasher<EmployeeMaster> _locationPasswordHasher = new();
         private readonly IDataProtector _locationPasswordProtector;
-        public AuthController( UserManager<ApplicationUser> userManager, SignInManager<ApplicationUser> signInManager, IEmailService emailService,
+        public AuthController( UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager,
+            SignInManager<ApplicationUser> signInManager, IEmailService emailService,
             IConfiguration configuration, IWebHostEnvironment env, IDealerMasterService dealerMasterService, ILogger<AuthController> logger,
             IEmployeeService employeeService, IBgEmployeeMasterService bgEmployeeMasterService, ILocationMasterService locationMasterService, 
             BapldmsvadContext context, IDataProtectionProvider dataProtectionProvider)
         {
             _userManager = userManager;
+            _roleManager = roleManager;
             _signInManager = signInManager;
             _configuration = configuration;
             _emailService = emailService;
@@ -825,12 +828,14 @@ namespace DMS_BAPL_Api.Controllers
                 string employeeName = null;
                 string employeeDesignation = null;
                 var employeeRoles = new List<string>();
+                var employeeRoleIds = new List<string>();
+                EmployeeLoginInfo? loginInfo = null;
 
                 if (isEmployeeLogin)
                 {
                     // single call resolves BG-employee-first, employee-fallback,
                     // normalizing the lookup email on both sides
-                    var loginInfo = await ResolveEmployeeLoginInfo(user.Email);
+                    loginInfo = await ResolveEmployeeLoginInfo(user.Email);
 
                     if (!loginInfo.Found || !loginInfo.IsActive)
                         return Unauthorized(new { message = "Employee account not found or inactive." });
@@ -840,8 +845,15 @@ namespace DMS_BAPL_Api.Controllers
                     bgEmployeeCode = loginInfo.BgEmployeeCode;
                     mappedZones = loginInfo.MappedZones;
                     employeeName = loginInfo.DisplayName;
-                    employeeDesignation = loginInfo.Designation;
+                    employeeDesignation = loginInfo.IsDealerEmployee ? null : loginInfo.Designation;
                     employeeRoles = loginInfo.Roles;
+
+                    foreach (var employeeRole in functionalRoles)
+                    {
+                        var identityRole = await _roleManager.FindByNameAsync(employeeRole);
+                        if (identityRole != null)
+                            employeeRoleIds.Add(identityRole.Id);
+                    }
                 }
                 else
                 {
@@ -851,6 +863,32 @@ namespace DMS_BAPL_Api.Controllers
                 var dealerInfo = !string.IsNullOrWhiteSpace(dealerCode)
                     ? await _dealerMasterService.GetDealerByCode(dealerCode)
                     : null;
+                var isMagnemiteDealerEmployee = isEmployeeLogin &&
+                    loginInfo?.IsDealerEmployee == true &&
+                    IsMagnemiteDealer(dealerInfo?.Compname);
+                if (isMagnemiteDealerEmployee)
+                    employeeDesignation = loginInfo?.Designation;
+                string? employeeLocationName = null;
+                string? employeeLocationDetails = null;
+                if (isMagnemiteDealerEmployee && !string.IsNullOrWhiteSpace(loginInfo?.LocationCode))
+                {
+                    var locationCodes = loginInfo.LocationCode
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(code => code.Trim())
+                        .Where(code => code.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    var locationNames = await _context.LocationMasters
+                        .AsNoTracking()
+                        .Where(location => location.Dealercode == dealerCode && locationCodes.Contains(location.Loccode))
+                        .OrderBy(location => location.Locname)
+                        .Select(location => new { location.Loccode, location.Locname })
+                        .ToListAsync();
+                    employeeLocationName = string.Join(", ", locationNames.Select(location => location.Locname));
+                    employeeLocationDetails = string.Join(", ", locationNames.Select(location =>
+                        $"{location.Locname} ({location.Loccode})"));
+                }
 
                 var previousLoginDate = user.LastLoginDate;
 
@@ -869,13 +907,18 @@ namespace DMS_BAPL_Api.Controllers
                     bgEmployeeCode = bgEmployeeCode,
                     mappedZones = mappedZones,
                     employeeRoles = employeeRoles,
+                    employeeRoleIds = employeeRoleIds,
                     employeeDesignation = employeeDesignation,
-                    lastLoginDate = previousLoginDate,
+                    lastLoginDate = isMagnemiteDealerEmployee ? user.LastLoginDate : previousLoginDate,
                     token = token,
                     role = role,
                     roles = functionalRoles,
-                    compName = isEmployeeLogin ? null : dealerInfo?.Compname,
+                    compName = isMagnemiteDealerEmployee ? dealerInfo?.Compname : isEmployeeLogin ? null : dealerInfo?.Compname,
                     employeeName = employeeName,
+                    isMagnemiteDealerEmployee,
+                    employeeLocationCode = isMagnemiteDealerEmployee ? loginInfo?.LocationCode : null,
+                    employeeLocationName,
+                    employeeLocationDetails,
                     status = "success",
                     message = "Login successful"
                 });
@@ -1087,6 +1130,9 @@ namespace DMS_BAPL_Api.Controllers
         ///     returns requiresLocationSelection with the employee's
         ///     location options (code/name/city) instead of a token.
         /// </summary>
+        private static bool IsMagnemiteDealer(string? companyName) =>
+            companyName?.Contains("MAGNEMITE MOTO LLP", StringComparison.OrdinalIgnoreCase) == true;
+
         private async Task<IActionResult> BuildLocationLoginResponseAsync(EmployeeMaster employee, string? requestedLocationCode)
         {
             var locationCodes = (employee.LocationCode ?? "")
@@ -1150,6 +1196,51 @@ namespace DMS_BAPL_Api.Controllers
             var dealerInfo = !string.IsNullOrWhiteSpace(employee.DealerCode)
                 ? await _dealerMasterService.GetDealerByCode(employee.DealerCode)
                 : null;
+            var isMagnemiteDealerEmployee = IsMagnemiteDealer(dealerInfo?.Compname);
+            string? employeeDesignation = null;
+            string? employeeLocationName = null;
+            DateTime? lastLoginDate = null;
+
+            if (isMagnemiteDealerEmployee)
+            {
+                if (int.TryParse(employee.Designation, out var designationId))
+                {
+                    employeeDesignation = await _context.DesignationMasters
+                        .AsNoTracking()
+                        .Where(designation => designation.DesignationId == designationId &&
+                                              (designation.ApplicableTo == "DealerEmployee" ||
+                                               designation.ApplicableTo == "Both"))
+                        .Select(designation => designation.DesignationName)
+                        .FirstOrDefaultAsync();
+                }
+
+                employeeLocationName = await _context.LocationMasters
+                    .AsNoTracking()
+                    .Where(location => location.Dealercode == employee.DealerCode &&
+                                       location.Loccode == resolvedLocationCode)
+                    .Select(location => location.Locname)
+                    .FirstOrDefaultAsync();
+
+                var identityUser = !string.IsNullOrWhiteSpace(employee.EmailId)
+                    ? await _userManager.FindByEmailAsync(employee.EmailId.Trim())
+                    : null;
+                if (identityUser != null)
+                {
+                    identityUser.LastLoginDate = DateTime.UtcNow;
+                    var updateResult = await _userManager.UpdateAsync(identityUser);
+                    if (!updateResult.Succeeded)
+                    {
+                        _logger.LogError(
+                            "Could not update last login for Magnemite employee {EmployeeId}: {Errors}",
+                            employee.Id,
+                            string.Join(", ", updateResult.Errors.Select(error => error.Description)));
+                        return StatusCode(StatusCodes.Status500InternalServerError,
+                            new { message = "Could not update employee login details." });
+                    }
+
+                    lastLoginDate = identityUser.LastLoginDate;
+                }
+            }
 
             var token = GenerateLocationLoginJwtToken(employee, resolvedLocationCode, roleId);
 
@@ -1165,6 +1256,16 @@ namespace DMS_BAPL_Api.Controllers
                 role = roleName ?? "",
                 token = token,
                 compName = dealerInfo?.Compname,
+                employeeName = isMagnemiteDealerEmployee
+                    ? $"{employee.FirstName} {employee.LastName}".Trim()
+                    : null,
+                employeeDesignation,
+                employeeLocationName,
+                employeeLocationDetails = isMagnemiteDealerEmployee && !string.IsNullOrWhiteSpace(employeeLocationName)
+                    ? $"{employeeLocationName} ({resolvedLocationCode})"
+                    : null,
+                isMagnemiteDealerEmployee,
+                lastLoginDate,
                 status = "success",
                 message = "Login successful"
             });
@@ -1220,6 +1321,8 @@ namespace DMS_BAPL_Api.Controllers
             string DisplayName,
             List<string> Roles,
             string? Designation,
+            string? LocationCode,
+            bool IsDealerEmployee,
             bool IsActive,
             bool Found
         );
@@ -1229,7 +1332,8 @@ namespace DMS_BAPL_Api.Controllers
             var normalizedEmail = email?.Trim().ToLowerInvariant();
 
             if (string.IsNullOrWhiteSpace(normalizedEmail))
-                return new EmployeeLoginInfo(null, null, null, null, null, new List<string>(), null, false, Found: false);
+                return new EmployeeLoginInfo(
+                    null, null, null, null, null, new List<string>(), null, null, false, false, Found: false);
 
             var bgEmployee = await _bgEmployeeMasterService.GetByEmail(normalizedEmail);
 
@@ -1237,7 +1341,8 @@ namespace DMS_BAPL_Api.Controllers
             {
                 var designation = await _context.DesignationMasters
                     .AsNoTracking()
-                    .Where(item => item.DesignationId == bgEmployee.DesignationId)
+                    .Where(item => item.DesignationId == bgEmployee.DesignationId &&
+                                   (item.ApplicableTo == "BGEmployee" || item.ApplicableTo == "Both"))
                     .Select(item => item.DesignationName)
                     .FirstOrDefaultAsync();
 
@@ -1258,6 +1363,8 @@ namespace DMS_BAPL_Api.Controllers
                     DisplayName: $"{bgEmployee.FirstName} {bgEmployee.LastName}".Trim(),
                     Roles: mappedRoles,
                     Designation: designation,
+                    LocationCode: null,
+                    IsDealerEmployee: false,
                     IsActive: bgEmployee.IsActive,
                     Found: true
                 );
@@ -1267,11 +1374,23 @@ namespace DMS_BAPL_Api.Controllers
 
             if (employee != null)
             {
-                var mappedRoles = (await _employeeService.GetRoleMappings(employee.Id))
+                var roleMappings = await _employeeService.GetRoleMappings(employee.Id);
+                var mappedRoles = roleMappings
                     .Select(mapping => mapping.RoleName)
                     .Where(roleName => !string.IsNullOrWhiteSpace(roleName))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                var designation = employee.Designation;
+                if (int.TryParse(employee.Designation, out var designationId))
+                {
+                    designation = await _context.DesignationMasters
+                        .AsNoTracking()
+                        .Where(item => item.DesignationId == designationId &&
+                                       (item.ApplicableTo == "DealerEmployee" ||
+                                        item.ApplicableTo == "Both"))
+                        .Select(item => item.DesignationName)
+                        .FirstOrDefaultAsync() ?? designation;
+                }
 
                 return new EmployeeLoginInfo(
                     DealerCode: employee.DealerCode,
@@ -1280,13 +1399,16 @@ namespace DMS_BAPL_Api.Controllers
                     MappedZones: null,
                     DisplayName: $"{employee.FirstName} {employee.LastName}".Trim(),
                     Roles: mappedRoles,
-                    Designation: null,
+                    Designation: designation,
+                    LocationCode: employee.LocationCode,
+                    IsDealerEmployee: true,
                     IsActive: employee.IsActive,
                     Found: true
                 );
             }
 
-            return new EmployeeLoginInfo(null, null, null, null, null, new List<string>(), null, false, Found: false);
+            return new EmployeeLoginInfo(
+                null, null, null, null, null, new List<string>(), null, null, false, false, Found: false);
         }
 
         /// <summary>
