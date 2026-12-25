@@ -199,7 +199,7 @@ Content-Type: application/json
   "note": "Work has started on the reported issue."
 }
 
-### Dealer closes a ticket while it is Open or Assigned
+### Dealer close attempt is forbidden
 POST {{baseUrl}}/api/supporttickets/{{ticketId}}/close
 Authorization: Bearer {{token}}
 Content-Type: application/json

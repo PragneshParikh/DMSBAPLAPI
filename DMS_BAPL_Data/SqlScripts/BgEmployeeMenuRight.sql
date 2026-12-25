@@ -2,7 +2,8 @@
 -- Run once on the DMS database (BAPLDMSvad).
 -- When an employee has rows here, ONLY these rows decide his menus, pages and buttons.
 -- No rows = he gets the rights of the roles ticked for him in BG Employee Master.
--- Permission bitmask: View=1, Add=2, Edit=4, Delete=8, Print/Download=16 (31 = all)
+-- Permission bits: View=1, Add=2, Edit=4, Delete=8, Print=16, Export=32, Import=64,
+-- Approve=128, Reject=256, Job Search=512, Dispatch=1024, Verify=2048.
 IF OBJECT_ID('dbo.BgEmployeeMenuRight', 'U') IS NULL
 BEGIN
     CREATE TABLE dbo.BgEmployeeMenuRight

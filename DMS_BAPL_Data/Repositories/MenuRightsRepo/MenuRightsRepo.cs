@@ -171,6 +171,12 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
         }
 
 
+        public Task<bool> IsGenericEmployeeRoleAsync(string roleId)
+        {
+            return _context.AspNetRoles
+                .AnyAsync(role => role.Id == roleId && role.Name != null && role.Name.ToUpper() == "EMPLOYEE");
+        }
+
         public async Task SaveMenuRightsAsync(string roleId, List<MenuRightItem> rights, string updatedBy)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();

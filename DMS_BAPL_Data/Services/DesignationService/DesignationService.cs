@@ -23,9 +23,10 @@ namespace DMS_BAPL_Data.Services.DesignationService
         {
             var entity = new DesignationMaster
             {
-                Abbreviation = designationViewModel.Abbreviation,
+                Abbreviation = NormalizeAbbreviation(designationViewModel.Abbreviation),
                 DesignationName = designationViewModel.DesignationName,
                 DepartmentId = designationViewModel.DepartmentId,
+                ApplicableTo = designationViewModel.ApplicableTo,
                 IsActive = designationViewModel.IsActive,
                 CreatedBy = designationViewModel.CreatedBy,
                 CreatedDate = designationViewModel.CreatedDate
@@ -37,9 +38,10 @@ namespace DMS_BAPL_Data.Services.DesignationService
             var entity = new DesignationMaster
             {
                 DesignationId = designationViewModel.DesignationId,
-                Abbreviation = designationViewModel.Abbreviation,
+                Abbreviation = NormalizeAbbreviation(designationViewModel.Abbreviation),
                 DesignationName = designationViewModel.DesignationName,
                 DepartmentId = designationViewModel.DepartmentId,
+                ApplicableTo = designationViewModel.ApplicableTo,
                 IsActive = designationViewModel.IsActive,
                 CreatedBy = designationViewModel.CreatedBy,
                 CreatedDate = designationViewModel.CreatedDate,
@@ -47,6 +49,12 @@ namespace DMS_BAPL_Data.Services.DesignationService
                 ModifiedDate = designationViewModel.ModifiedDate
             };
             return _designationRepo.Update(entity);
+        }
+
+        private static string? NormalizeAbbreviation(string? abbreviation)
+        {
+            var normalized = abbreviation?.Trim();
+            return string.IsNullOrEmpty(normalized) ? null : normalized;
         }
 
     }

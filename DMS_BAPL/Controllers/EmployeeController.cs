@@ -1,4 +1,6 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Services.DealerMasterService;
+using DMS_BAPL_Data.Services.DesignationService;
 using DMS_BAPL_Data.Services.EmployeeMasterService;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.DataProtection;
@@ -18,16 +20,21 @@ namespace DMS_BAPL_Api.Controllers
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole> _roleManager;
         private readonly IDataProtector _locationPasswordProtector;
+        private readonly IDealerMasterService _dealerMasterService;
+        private readonly IDesignationService _designationService;
 
         public EmployeeController(
             IEmployeeService employeeService, ILogger<EmployeeController> logger, UserManager<ApplicationUser> userManager,
-            RoleManager<IdentityRole> roleManager, IDataProtectionProvider dataProtectionProvider)
+            RoleManager<IdentityRole> roleManager, IDataProtectionProvider dataProtectionProvider,
+            IDealerMasterService dealerMasterService, IDesignationService designationService)
         {
             _employeeService = employeeService;
             _logger = logger;
             _userManager = userManager;
             _roleManager = roleManager;
             _locationPasswordProtector = dataProtectionProvider.CreateProtector("LocationPassword.v1");
+            _dealerMasterService = dealerMasterService;
+            _designationService = designationService;
         }
 
         [HttpGet]
@@ -148,8 +155,35 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                if (User.IsInRole("Dealer"))
+                {
+                    var callerDealerCode = User.FindFirst("DealerCode")?.Value;
+                    if (string.IsNullOrWhiteSpace(callerDealerCode) ||
+                        !string.Equals(employeeMaster.DealerCode?.Trim(), callerDealerCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Forbid();
+                    }
+                }
+
                 if (!string.IsNullOrWhiteSpace(employeeMaster.EmailId))
                     employeeMaster.EmailId = employeeMaster.EmailId.Trim().ToLowerInvariant();
+
+                var isMagnemiteDealer = await IsMagnemiteDealerAsync(employeeMaster.DealerCode);
+                var designationError = await ValidateDealerEmployeeDesignationAsync(employeeMaster, isMagnemiteDealer);
+                if (designationError != null)
+                    return BadRequest(new { message = designationError });
+
+                if (isMagnemiteDealer)
+                {
+                    var policyError = ValidateMagnemiteEmployeeLogin(employeeMaster);
+                    if (policyError != null)
+                        return BadRequest(new { message = policyError });
+                    employeeMaster.LocationLoginId = employeeMaster.EmailId;
+                }
+
+                var loginPasswordError = await ValidateLoginPasswordAsync(employeeMaster);
+                if (loginPasswordError != null)
+                    return BadRequest(new { message = loginPasswordError });
 
                 var saved = await _employeeService.CreateNewUser(employeeMaster);
 
@@ -170,8 +204,38 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                if (User.IsInRole("Dealer"))
+                {
+                    var callerDealerCode = User.FindFirst("DealerCode")?.Value;
+                    var existingEmployee = await _employeeService.GetEmployeeById(employeeMaster.Id);
+                    if (string.IsNullOrWhiteSpace(callerDealerCode) ||
+                        existingEmployee == null ||
+                        !string.Equals(existingEmployee.DealerCode?.Trim(), callerDealerCode.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(employeeMaster.DealerCode?.Trim(), callerDealerCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Forbid();
+                    }
+                }
+
                 if (!string.IsNullOrWhiteSpace(employeeMaster.EmailId))
                     employeeMaster.EmailId = employeeMaster.EmailId.Trim().ToLowerInvariant();
+
+                var isMagnemiteDealer = await IsMagnemiteDealerAsync(employeeMaster.DealerCode);
+                var designationError = await ValidateDealerEmployeeDesignationAsync(employeeMaster, isMagnemiteDealer);
+                if (designationError != null)
+                    return BadRequest(new { message = designationError });
+
+                if (isMagnemiteDealer)
+                {
+                    var policyError = ValidateMagnemiteEmployeeLogin(employeeMaster);
+                    if (policyError != null)
+                        return BadRequest(new { message = policyError });
+                    employeeMaster.LocationLoginId = employeeMaster.EmailId;
+                }
+
+                var loginPasswordError = await ValidateLoginPasswordAsync(employeeMaster);
+                if (loginPasswordError != null)
+                    return BadRequest(new { message = loginPasswordError });
 
                 var result = await _employeeService.UpdateEmployee(employeeMaster);
 
@@ -259,8 +323,10 @@ namespace DMS_BAPL_Api.Controllers
                     EmailConfirmed = true
                 };
 
-                var pwd = string.IsNullOrWhiteSpace(emp.Password) ? "Temp@123" : emp.Password;
-                var res = await _userManager.CreateAsync(user, pwd);
+                if (string.IsNullOrWhiteSpace(emp.Password))
+                    throw new InvalidOperationException("A password is required to create a new employee login.");
+
+                var res = await _userManager.CreateAsync(user, emp.Password);
 
                 if (!res.Succeeded)
                     throw new Exception($"Login could not be created: {string.Join(", ", res.Errors.Select(e => e.Description))}");
@@ -282,6 +348,84 @@ namespace DMS_BAPL_Api.Controllers
             }
 
             await SyncEmployeeFunctionalRoles(user, emp.RoleMappings);
+        }
+
+        private async Task<bool> IsMagnemiteDealerAsync(string? dealerCode)
+        {
+            if (string.IsNullOrWhiteSpace(dealerCode))
+                return false;
+
+            var dealer = await _dealerMasterService.GetDealerByCode(dealerCode.Trim());
+            return dealer?.Compname?.Contains("MAGNEMITE MOTO LLP", StringComparison.OrdinalIgnoreCase) == true;
+        }
+
+        private async Task<string?> ValidateDealerEmployeeDesignationAsync(
+            EmployeeMaster employee,
+            bool isMagnemiteDealer)
+        {
+            if (!int.TryParse(employee.Designation, out var designationId))
+                return "Select a dealer employee designation.";
+
+            var designation = (await _designationService.Get())
+                .FirstOrDefault(item => item.DesignationId == designationId);
+            if (designation == null ||
+                !(string.Equals(designation.ApplicableTo, "DealerEmployee", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(designation.ApplicableTo, "Both", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "Select a designation applicable to Dealer Employees.";
+            }
+
+            if (!isMagnemiteDealer)
+                return null;
+
+            var normalizedName = new string(designation.DesignationName
+                .ToLowerInvariant()
+                .Where(char.IsLetterOrDigit)
+                .ToArray());
+            var allowedDesignations = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "captain",
+                "vicecaptain",
+                "supervisor",
+                "salesexecutive",
+                "salesexecutives",
+                "serviceengineer"
+            };
+
+            return allowedDesignations.Contains(normalizedName)
+                ? null
+                : "Select Captain, Vice Captain, Supervisor, Sales Executive, or Service Engineer.";
+        }
+
+        private static string? ValidateMagnemiteEmployeeLogin(EmployeeMaster employee)
+        {
+            if (string.IsNullOrWhiteSpace(employee.EmailId))
+                return "Employee Email ID is required for Magnemite dealer employees.";
+
+            if (string.IsNullOrWhiteSpace(employee.LocationCode))
+                return "At least one dealer location is required for Magnemite dealer employees.";
+
+            if (!string.IsNullOrWhiteSpace(employee.LocationLoginId) &&
+                !string.Equals(employee.EmailId.Trim(), employee.LocationLoginId.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return "Location Login ID must match the Employee Email ID.";
+            }
+
+            return null;
+        }
+
+        private async Task<string?> ValidateLoginPasswordAsync(EmployeeMaster employee)
+        {
+            if (string.IsNullOrWhiteSpace(employee.EmailId) ||
+                !string.IsNullOrWhiteSpace(employee.Password))
+            {
+                return null;
+            }
+
+            var existingUser = await _userManager.FindByEmailAsync(employee.EmailId.Trim());
+            return existingUser == null
+                ? "Set a password before creating a new employee login."
+                : null;
         }
 
         private async Task SyncEmployeeFunctionalRoles(ApplicationUser user, List<RoleMappingDto>? roleMappings)

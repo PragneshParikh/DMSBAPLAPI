@@ -107,8 +107,12 @@ namespace DMS_BAPL_Data.Services.RoleWiseMenuRightService
                 // BG Employee Master replace the generic "Employee" role, and employee-wise rights
                 // (BgEmployeeMenuRight) override everything. These rights drive the page guard AND the
                 // Add / Edit / Delete / Print buttons (MenuAccessService).
-                var bgEmp = await BgEmployeeAccess.ResolveAsync(_dmsContext,
-                    _httpContextAccessor.HttpContext?.User?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value);
+                var identityUser = await _identitycontext.Users.AsNoTracking()
+                    .Where(user => user.Id == userId)
+                    .Select(user => new { user.Email, user.UserName })
+                    .FirstOrDefaultAsync();
+                var bgEmp = await BgEmployeeAccess.ResolveAsync(
+                    _dmsContext, new[] { identityUser?.Email, identityUser?.UserName });
                 if (bgEmp?.HasOwnRights == true)
                     return BgEmployeeAccess.AsRoleRights(bgEmp.OwnRights!);
 

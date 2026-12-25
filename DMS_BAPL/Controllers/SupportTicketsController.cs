@@ -777,7 +777,8 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (caller.IsAdmin || caller.IsEmployee || string.IsNullOrWhiteSpace(caller.DealerCode))
+        if (caller.IsAdmin || caller.IsEmployee || User.IsInRole("Dealer") ||
+            string.IsNullOrWhiteSpace(caller.DealerCode))
             return Forbid();
         try
         {

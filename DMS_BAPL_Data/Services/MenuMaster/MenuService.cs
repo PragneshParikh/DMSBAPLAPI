@@ -163,8 +163,12 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                 // menus. The generic "Employee" login role is dropped then - otherwise pages removed from
                 // "Service" in Role Menu Rights still showed because "Employee" had them. Employee-wise rights
                 // (BgEmployeeMenuRight) override both.
-                var bgEmp = await BgEmployeeAccess.ResolveAsync(_dmsContext,
-                    _httpContextAccessor.HttpContext?.User?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value);
+                var identityUser = await _context.Users.AsNoTracking()
+                    .Where(user => user.Id == userId)
+                    .Select(user => new { user.Email, user.UserName })
+                    .FirstOrDefaultAsync();
+                var bgEmp = await BgEmployeeAccess.ResolveAsync(
+                    _dmsContext, new[] { identityUser?.Email, identityUser?.UserName });
                 if (bgEmp != null && bgEmp.MappedRoleIds.Count > 0)
                 {
                     var employeeRoleIds = await _context.Roles

@@ -385,7 +385,9 @@ public sealed class ApplicationPermissionService(
             .ToListAsync(cancellationToken);
         var designationIds = employeeRows.Select(item => item.DesignationId).Distinct().ToArray();
         var designations = await dmsDb.DesignationMasters.AsNoTracking()
-            .Where(item => item.IsActive && designationIds.Contains(item.DesignationId))
+            .Where(item => item.IsActive &&
+                           designationIds.Contains(item.DesignationId) &&
+                           (item.ApplicableTo == "BGEmployee" || item.ApplicableTo == "Both"))
             .ToDictionaryAsync(item => item.DesignationId, item => item.DesignationName, cancellationToken);
         var departmentName = await dmsDb.DepartmentMasters.AsNoTracking()
             .Where(item => item.DepartmentId == employee.Department)
