@@ -39,12 +39,20 @@ namespace DMS_BAPL_Api.Controllers
             public List<MenuRightItem> Rights { get; set; } = new();
         }
 
+        /// <summary>25.12.2026 keep only the actions the page offers; any action also needs View</summary>
+        private static int Clean(int subMenuId, int permission)
+        {
+            var p = permission & MenuPermission.Available(subMenuId);
+            return p > 0 ? p | MenuPermission.View : 0;
+        }
+
         private IActionResult? Guard(bool needAdmin)
         {
             if (User?.Identity?.IsAuthenticated != true)
                 return Unauthorized(new { success = false, message = "Session expired. Please log in again." });
-            if (needAdmin && !GetUserInfoFromToken.GetUserGroup(HttpContext))
-                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Only Admin / SuperAdmin can change employee rights." });
+            // 25.12.2026 only SuperAdmin gives or removes access
+            if (needAdmin && !(User?.FindAll(System.Security.Claims.ClaimTypes.Role).Any(r => r.Value.Equals("superadmin", StringComparison.OrdinalIgnoreCase)) ?? false))
+                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Only SuperAdmin can change employee rights." });
             return null;
         }
 
@@ -148,7 +156,7 @@ namespace DMS_BAPL_Api.Controllers
                 .Where(r => parentLookup.ContainsKey(r.SubMenuId))
                 .GroupBy(r => r.SubMenuId)
                 .Select(x => x.Last())
-                .Select(r => new { r.SubMenuId, MenuId = parentLookup[r.SubMenuId], Permission = r.Permission & 31 })
+                .Select(r => new { r.SubMenuId, MenuId = parentLookup[r.SubMenuId], Permission = Clean(r.SubMenuId, r.Permission) })   // 25.12.2026 page's own actions
                 .Where(r => r.Permission > 0)
                 .ToList();
 
@@ -166,6 +174,7 @@ namespace DMS_BAPL_Api.Controllers
                     }
                 }
                 await tx.CommitAsync();
+                DMS_BAPL_Data.Services.MenuRightsService.MenuPermissionResolver.Invalidate();   // 25.12.2026 new rights apply at once
                 var who = empIds.Count == 1 ? "Employee" : $"{empIds.Count} employees'";
                 return Ok(new { success = true, message = $"{who} rights saved ({rows.Count} page(s)). They must log in again to see the change." });
             }

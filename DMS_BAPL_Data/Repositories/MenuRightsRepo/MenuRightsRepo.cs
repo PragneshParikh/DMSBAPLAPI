@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.EntityFrameworkCore;
 using System;
@@ -223,7 +224,9 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                 foreach (var item in requested)
                 {
                     var correctMenuId = parentLookup[item.SubMenuId];
-                    var permission = item.Permission & 31;   // View|Create|Edit|Delete|Print
+                    // 25.12.2026 only the actions this page really has (MenuActionCatalog); any action also needs View
+                    var permission = item.Permission & MenuPermission.Available(item.SubMenuId);
+                    if (permission > 0) permission |= MenuPermission.View;
 
                     if (existingBySub.TryGetValue(item.SubMenuId, out var keep))
                     {

@@ -1,0 +1,10 @@
+-- 25.12.2026  Page-specific buttons (Service Schedule, FFIR, PDI Checklist, Insurance, Discount, Sync ERP, Generate Invoice,
+-- Email Estimate, Circular Permission, Send to General Manager, Search chassis across all dealers ...)
+--
+-- NOTHING TO RUN.  As decided: these buttons start with SuperAdmin ONLY. SuperAdmin gives them to a role in
+-- /role-menu-rights -> column "Page buttons". (Bits 4096, 8192, 16384, 32768 - meaning set per page in MenuActionCatalog.)
+--
+-- Optional: to let everyone who uses a page keep one of these buttons, e.g. Repair Bill Insurance (page 51, bit 4096):
+--   BEGIN TRAN;
+--   UPDATE dbo.RoleWiseMenuRights SET Permission = Permission | 4096 WHERE SubMenuId = 51 AND Permission & 6 <> 0;
+--   WHILE @@TRANCOUNT > 0 COMMIT;
