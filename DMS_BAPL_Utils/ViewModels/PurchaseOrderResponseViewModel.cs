@@ -13,6 +13,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? Status { get; set; }
         public bool? IsSubmitted { get; set; }
         public string TransactionType { get; set; }
+        public string? ApprovalStatus { get; set; }
+        public string? ApprovalReason { get; set; }
         public string? Remarks { get; set; }
         public string? LocCode { get; set; }
         public string? LocationName { get; set; }
@@ -25,6 +27,7 @@ namespace DMS_BAPL_Utils.ViewModels
 
     public class PurchaseOrderItemViewModel
     {
+        public int DetailId { get; set; }
         public string ItemCode { get; set; }
         public int? Qty { get; set; }
         public decimal? Rate { get; set; }

@@ -41,6 +41,20 @@ public partial class PurchaseOrder
 
     public bool Status { get; set; }
 
+    public string? ApprovalStatus { get; set; }
+
+    public string? ApprovalReason { get; set; }
+
+    public string? ApprovalRequestedBy { get; set; }
+
+    public DateTime? ApprovalRequestedAt { get; set; }
+
+    public string? ApprovalReviewedBy { get; set; }
+
+    public string? ApprovalReviewedByName { get; set; }
+
+    public DateTime? ApprovalReviewedAt { get; set; }
+
     public string CreatedBy { get; set; } = null!;
 
     public DateTime CreatedDate { get; set; }

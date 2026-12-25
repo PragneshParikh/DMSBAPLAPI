@@ -1,0 +1,28 @@
+@baseUrl = https://localhost:7203/api/PurchaseOrder
+@token = replace-with-a-valid-access-token
+@poNumber = replace-with-a-pending-b2b-po-number
+
+### General Manager or SuperAdmin: list pending B2B Parts POs
+GET {{baseUrl}}/approvals?pageIndex=1&pageSize=25&status=Pending&fromDate=2026-12-01&toDate=2026-12-25&search=PP
+Authorization: Bearer {{token}}
+
+### General Manager: approve a pending B2B Parts PO
+PUT {{baseUrl}}/approvals/decision
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "poNumber": "{{poNumber}}",
+  "status": "Approved"
+}
+
+### General Manager: reject a pending B2B Parts PO (reason required)
+PUT {{baseUrl}}/approvals/decision
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "poNumber": "{{poNumber}}",
+  "status": "Rejected",
+  "reason": "Please correct the requested part quantities."
+}

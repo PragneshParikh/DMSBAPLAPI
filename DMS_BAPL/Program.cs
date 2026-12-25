@@ -48,7 +48,8 @@ builder.Services.AddCors(options =>
 
 
 // Add services to the container.
-builder.Services.AddControllers().AddJsonOptions(options =>
+// 25.12.2026 action rights checked on every API call (DMS_BAPL\Helpers\MenuRightsFilter.cs)
+builder.Services.AddControllers(o => o.Filters.Add<DMS_BAPL_Api.Security.MenuRightsFilter>()).AddJsonOptions(options =>
 {
     options.JsonSerializerOptions.Converters.Add(new TimeOnlyJsonConverter());
     options.JsonSerializerOptions.Converters.Add(new DateOnlyJsonConverter());
@@ -158,6 +159,7 @@ builder.Services.AddScoped<IEbwInvoiceRepo, EbwInvoiceRepo>();
 builder.Services.AddScoped<IEbwInvoiceService, EbwInvoiceService>();
 builder.Services.AddScoped<IMenuRightsRepo, MenuRightsRepo>();
 builder.Services.AddScoped<IMenuRightsService, MenuRightsService>();
+builder.Services.AddScoped<DMS_BAPL_Data.Services.MenuRightsService.IMenuPermissionResolver, DMS_BAPL_Data.Services.MenuRightsService.MenuPermissionResolver>();
 
 var jwtSettings = builder.Configuration.GetSection("Jwt");
 var key = Encoding.UTF8.GetBytes(jwtSettings["Key"] ?? "Your_Default_Very_Long_Secret_Key_Here");

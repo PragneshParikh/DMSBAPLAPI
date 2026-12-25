@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.Services.MenuRightsService;
+using DMS_BAPL_Api.Security;
 using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.Mvc;
@@ -10,10 +11,57 @@ namespace DMS_BAPL_Api.Controllers
     public class MenuRightsController : ControllerBase
     {
         private readonly IMenuRightsService _service;
+        private readonly IMenuPermissionResolver _resolver;
 
-        public MenuRightsController(IMenuRightsService service)
+        public MenuRightsController(IMenuRightsService service, IMenuPermissionResolver resolver)
         {
             _service = service;
+            _resolver = resolver;
+        }
+
+        /// <summary>25.12.2026 only SuperAdmin may change anybody's rights</summary>
+        private IActionResult? AdminOnly()
+        {
+            if (User?.Identity?.IsAuthenticated != true)
+                return Unauthorized(new { success = false, message = "Session expired. Please log in again." });
+            // 25.12.2026 only SuperAdmin gives or removes access
+            if (!(User?.FindAll(System.Security.Claims.ClaimTypes.Role).Any(r => r.Value.Equals("superadmin", StringComparison.OrdinalIgnoreCase)) ?? false))
+                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Only SuperAdmin can change menu rights." });
+            return null;
+        }
+
+        /// <summary>
+        /// 25.12.2026 GET api/menu-rights/action-catalog - every action bit, and per page (SubMenuId) the actions it really has.
+        /// Role Menu Rights shows only these; pages not listed offer View / Add / Edit / Delete / Print / Export.
+        /// </summary>
+        [HttpGet("action-catalog")]
+        public IActionResult ActionCatalog()
+        {
+            return Ok(new
+            {
+                actions = MenuPermission.Actions.Select(a => new { bit = a.Bit, key = a.Key, label = a.Label }),
+                defaultMask = MenuPermission.Legacy | MenuPermission.Export,
+                pages = MenuActionCatalog.Pages.Select(p => new
+                {
+                    subMenuId = p.Key, path = p.Value.Path, mask = p.Value.Mask | MenuPermission.View | p.Value.ExtraMask,
+                    // 25.12.2026 page-specific buttons with their own right
+                    extras = (p.Value.Extras ?? Array.Empty<MenuExtraAction>()).Select(e => new { bit = e.Bit, label = e.Label })
+                })
+            });
+        }
+
+        /// <summary>25.12.2026 GET api/menu-rights/my - the logged-in user's effective rights (what the server filter checks)</summary>
+        [HttpGet("my")]
+        public async Task<IActionResult> MyRights(CancellationToken ct)
+        {
+            if (User?.Identity?.IsAuthenticated != true)
+                return Unauthorized(new { success = false, message = "Session expired. Please log in again." });
+            var rights = await _resolver.GetAsync(User, ct);
+            return Ok(new
+            {
+                fullAccess = rights == null,
+                rights = (rights ?? new Dictionary<int, int>()).Select(r => new { subMenuId = r.Key, permission = r.Value })
+            });
         }
 
         [HttpGet("dealers")]
@@ -57,14 +105,17 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                if (User?.Identity?.IsAuthenticated != true)
-                    return Unauthorized(new { success = false, message = "Session expired. Please log in again." });
+                var denied = AdminOnly(); if (denied != null) return denied;
 
                 if (request == null || string.IsNullOrWhiteSpace(request.RoleId))
                     return BadRequest(new { success = false, message = "RoleId is required." });
 
+                if (await _service.IsGenericEmployeeRole(request.RoleId))
+                    return BadRequest(new { success = false, message = "Dealer employee access is managed separately. Assign rights to BG employees individually." });
+
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
                 await _service.SaveRoleMenuRights(request, userId);
+                MenuPermissionResolver.Invalidate();   // 25.12.2026 new rights apply at once
 
                 var granted = request.Rights?.Count(r => r.Permission > 0) ?? 0;
                 return Ok(new { success = true, message = $"Menu rights saved successfully ({granted} page(s) assigned)." });
@@ -95,11 +146,11 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                var denied = AdminOnly(); if (denied != null) return denied;
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
-                if (string.IsNullOrEmpty(userId))
-                    return Unauthorized("User not authorized");
 
                 var roleId = await _service.SaveMenuRights(request, userId);
+                MenuPermissionResolver.Invalidate();
 
                 if (roleId == null)
                     return BadRequest(new { success = false, message = "This dealer has no role assigned. Assign a role first via Dealer Role Assignment Master." });
@@ -112,4 +163,4 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
     }
-}
+}

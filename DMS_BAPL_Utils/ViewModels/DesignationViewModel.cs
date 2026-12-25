@@ -10,11 +10,13 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public int DesignationId { get; set; }
 
-        public string Abbreviation { get; set; } = null!;
+        public string? Abbreviation { get; set; }
 
         public string DesignationName { get; set; } = null!;
 
         public int? DepartmentId { get; set; }
+
+        public string ApplicableTo { get; set; } = "BGEmployee";
 
         public bool IsActive { get; set; }
 

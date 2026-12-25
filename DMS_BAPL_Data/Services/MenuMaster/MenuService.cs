@@ -4,6 +4,7 @@ using DMS_BAPL_Data.Helpers;
 using DMS_BAPL_Data.Repositories.MenuMasterRepo;
 using DMS_BAPL_Data.Repositories.RoleRepo;
 using DMS_BAPL_Data.Repositories.RoleWiseMenuRightRepo;
+using DMS_BAPL_Data.Services.MenuRightsService;
 using DMS_BAPL_Utils.Helpers;
 using DocumentFormat.OpenXml.Spreadsheet;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -29,9 +30,11 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly ILogger<MenuService> _logger;
         private readonly BapldmsvadContext _dmsContext;
+        private readonly IMenuPermissionResolver _permissions;
 
-        public MenuService(IMenuRepo menuRepo, IRoleRepo roleRepo, IHttpContextAccessor httpContextAccessor, IRoleWiseMenuRightRepo roleWiseMenuRightRepo, BAPLdbIdentityContext context, ILogger<MenuService> logger, BapldmsvadContext dmsContext)
+        public MenuService(IMenuRepo menuRepo, IRoleRepo roleRepo, IHttpContextAccessor httpContextAccessor, IRoleWiseMenuRightRepo roleWiseMenuRightRepo, BAPLdbIdentityContext context, ILogger<MenuService> logger, BapldmsvadContext dmsContext, IMenuPermissionResolver permissions)
         {
+            _permissions = permissions;
             _logger = logger;
             _dmsContext = dmsContext;
             _menuRepo = menuRepo;
@@ -160,8 +163,12 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                 // menus. The generic "Employee" login role is dropped then - otherwise pages removed from
                 // "Service" in Role Menu Rights still showed because "Employee" had them. Employee-wise rights
                 // (BgEmployeeMenuRight) override both.
-                var bgEmp = await BgEmployeeAccess.ResolveAsync(_dmsContext,
-                    _httpContextAccessor.HttpContext?.User?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value);
+                var identityUser = await _context.Users.AsNoTracking()
+                    .Where(user => user.Id == userId)
+                    .Select(user => new { user.Email, user.UserName })
+                    .FirstOrDefaultAsync();
+                var bgEmp = await BgEmployeeAccess.ResolveAsync(
+                    _dmsContext, new[] { identityUser?.Email, identityUser?.UserName });
                 if (bgEmp != null && bgEmp.MappedRoleIds.Count > 0)
                 {
                     var employeeRoleIds = await _context.Roles
@@ -212,6 +219,14 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                 if (isAdmin)
                 {
                     allowedSubMenuIds = menus.Select(m => m.Id).ToHashSet();
+                }
+                else if (_httpContextAccessor.HttpContext?.User is { } principal)
+                {
+                    // 25.12.2026 a dealer's employee with rights given on /employee-rights sees exactly those pages
+                    // (never more than the dealer has) - his location role no longer adds menus
+                    var own = await _permissions.DealerEmployeeRightsAsync(principal);
+                    if (own != null)
+                        allowedSubMenuIds = own.Where(r => (r.Value & MenuPermission.View) == MenuPermission.View).Select(r => r.Key).ToHashSet();
                 }
 
                 if (allowedSubMenuIds.Count == 0)

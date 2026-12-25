@@ -38,6 +38,9 @@ namespace DMS_BAPL_Data.Services.MenuRightsService
         public Task<List<MenuGroupViewModel>> GetMenuRightsForRole(string roleId)
             => _repo.GetMenuTreeWithRightsAsync(roleId);
 
+        public Task<bool> IsGenericEmployeeRole(string roleId)
+            => _repo.IsGenericEmployeeRoleAsync(roleId);
+
         public Task SaveRoleMenuRights(SaveRoleMenuRightsRequest request, string updatedBy)
             => _repo.SaveMenuRightsAsync(request.RoleId, request.Rights, updatedBy);
     }
