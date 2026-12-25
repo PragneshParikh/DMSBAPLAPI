@@ -361,7 +361,9 @@ public sealed class SupportTicketRepository(
             .Where(department => departmentIds.Contains(department.DepartmentId))
             .ToDictionaryAsync(department => department.DepartmentId, cancellationToken);
         var designations = await dmsDb.DesignationMasters.AsNoTracking()
-            .Where(designation => designationIds.Contains(designation.DesignationId))
+            .Where(designation => designationIds.Contains(designation.DesignationId) &&
+                                  (designation.ApplicableTo == "BGEmployee" ||
+                                   designation.ApplicableTo == "Both"))
             .ToDictionaryAsync(designation => designation.DesignationId, cancellationToken);
 
         var departmentScopes = new HashSet<string>(StringComparer.Ordinal);
@@ -796,6 +798,7 @@ public sealed class SupportTicketRepository(
         var vpDesignationIds = await dmsDb.DesignationMasters.AsNoTracking()
             .Where(item => item.IsActive &&
                            item.DepartmentId == departmentId.Value &&
+                           (item.ApplicableTo == "BGEmployee" || item.ApplicableTo == "Both") &&
                            item.DesignationName.Trim().ToUpper() == "VP")
             .Select(item => item.DesignationId)
             .ToArrayAsync(cancellationToken);
@@ -1349,7 +1352,8 @@ public sealed class SupportTicketRepository(
             .Select(item => new { item.DepartmentId, item.DepartmentName })
             .ToDictionaryAsync(item => item.DepartmentId, item => item.DepartmentName, cancellationToken);
         var designationRows = await dmsDb.DesignationMasters.AsNoTracking()
-            .Where(item => item.IsActive)
+            .Where(item => item.IsActive &&
+                           (item.ApplicableTo == "BGEmployee" || item.ApplicableTo == "Both"))
             .Select(item => new { item.DesignationId, item.DepartmentId, item.DesignationName })
             .ToDictionaryAsync(item => item.DesignationId, cancellationToken);
 

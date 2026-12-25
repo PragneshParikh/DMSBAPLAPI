@@ -332,6 +332,7 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
             return await _context.DesignationMasters.AsNoTracking().AnyAsync(designation =>
                 designation.DesignationId == designationId &&
                 designation.DepartmentId == departmentId.Value &&
+                (designation.ApplicableTo == "BGEmployee" || designation.ApplicableTo == "Both") &&
                 designation.IsActive);
         }
 

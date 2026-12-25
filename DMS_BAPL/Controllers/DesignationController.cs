@@ -22,7 +22,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<DesignationMaster>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<IEnumerable<DesignationMaster>>> Get()
+        public async Task<ActionResult<IEnumerable<DesignationMaster>>> Get([FromQuery] string? applicableTo = null)
         {
             try
             {
@@ -32,6 +32,15 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 var designation = await _designationService.Get();
+                if (!string.IsNullOrWhiteSpace(applicableTo))
+                {
+                    if (!TryNormalizeApplicability(applicableTo, out var normalizedApplicability))
+                        return BadRequest("ApplicableTo must be BGEmployee, DealerEmployee, or Both.");
+
+                    designation = designation.Where(item =>
+                        string.Equals(item.ApplicableTo, normalizedApplicability, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(item.ApplicableTo, "Both", StringComparison.OrdinalIgnoreCase));
+                }
 
                 return Ok(designation);
             }
@@ -53,6 +62,12 @@ namespace DMS_BAPL_Api.Controllers
 
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
+
+                if (!TryNormalizeApplicability(designationViewMpodel.ApplicableTo, out var applicableTo))
+                    return BadRequest("ApplicableTo must be BGEmployee, DealerEmployee, or Both.");
+                designationViewMpodel.ApplicableTo = applicableTo;
+                if (applicableTo == "DealerEmployee")
+                    designationViewMpodel.DepartmentId = null;
 
                 var designation = await _designationService.Insert(designationViewMpodel);
 
@@ -77,6 +92,12 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
+                if (!TryNormalizeApplicability(designationViewModel.ApplicableTo, out var applicableTo))
+                    return BadRequest("ApplicableTo must be BGEmployee, DealerEmployee, or Both.");
+                designationViewModel.ApplicableTo = applicableTo;
+                if (applicableTo == "DealerEmployee")
+                    designationViewModel.DepartmentId = null;
+
                 var designation = await _designationService.Update(designationViewModel);
 
                 return Ok(designation);
@@ -85,6 +106,18 @@ namespace DMS_BAPL_Api.Controllers
             {
                 throw;
             }
+        }
+
+        private static bool TryNormalizeApplicability(string? value, out string normalized)
+        {
+            normalized = value?.Trim().ToLowerInvariant() switch
+            {
+                "bgemployee" => "BGEmployee",
+                "dealeremployee" => "DealerEmployee",
+                "both" => "Both",
+                _ => string.Empty
+            };
+            return normalized.Length > 0;
         }
     }
 }

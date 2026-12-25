@@ -110,6 +110,9 @@ namespace DMS_BAPL_Api.Controllers
                 if (request == null || string.IsNullOrWhiteSpace(request.RoleId))
                     return BadRequest(new { success = false, message = "RoleId is required." });
 
+                if (await _service.IsGenericEmployeeRole(request.RoleId))
+                    return BadRequest(new { success = false, message = "Dealer employee access is managed separately. Assign rights to BG employees individually." });
+
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
                 await _service.SaveRoleMenuRights(request, userId);
                 MenuPermissionResolver.Invalidate();   // 25.12.2026 new rights apply at once

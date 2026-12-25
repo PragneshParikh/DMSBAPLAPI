@@ -1,4 +1,4 @@
-﻿using DMS_BAPL_Data.CustomModel;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Utils.Constants;
 using DMS_BAPL_Utils.ViewModels;
@@ -101,8 +101,6 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
 
                 existing.CustomerCode = po.CustomerCode;
                 existing.PurchaseDate = po.PurchaseDate;
-                existing.OrderType = po.OrderType;
-                existing.TransactionType = po.TransactionType;
                 existing.Remarks = po.Remarks;
                 existing.LocCode = po.LocCode;
                 existing.ConsigneeCode = po.ConsigneeCode;
@@ -110,6 +108,20 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                 existing.SubOrderType = po.SubOrderType;
                 existing.UpdatedBy = po.UpdatedBy;
                 existing.UpdatedDate = po.UpdatedDate;
+                var isMagnemiteDealer = await _context.DealerMasters.AsNoTracking()
+                    .AnyAsync(dealer =>
+                        dealer.Dealercode == existing.CustomerCode &&
+                        dealer.Compname.Contains("MAGNEMITE MOTO LLP"));
+                var requiresApproval = isMagnemiteDealer &&
+                    string.Equals(existing.OrderType, "Spares", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(existing.TransactionType, "B2B", StringComparison.OrdinalIgnoreCase);
+                existing.ApprovalStatus = requiresApproval ? "Pending" : "NotRequired";
+                existing.ApprovalReason = null;
+                existing.ApprovalRequestedBy = requiresApproval ? po.UpdatedBy : null;
+                existing.ApprovalRequestedAt = requiresApproval ? DateTime.UtcNow : null;
+                existing.ApprovalReviewedBy = null;
+                existing.ApprovalReviewedByName = null;
+                existing.ApprovalReviewedAt = null;
 
                 await _context.SaveChangesAsync();
             }
@@ -274,6 +286,11 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                 if (po == null)
                     return null;
 
+                var isMagnemiteDealer = await _context.DealerMasters.AsNoTracking()
+                    .AnyAsync(dealer =>
+                        dealer.Dealercode == po.CustomerCode &&
+                        dealer.Compname.Contains("MAGNEMITE MOTO LLP"));
+
                 var details = await _context.PurchaseOrderDetails
                     .Where(x => x.Ponumber == poNumber)
                     .ToListAsync();
@@ -302,6 +319,12 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                     TotalAmount = po.Amount,
                     IsSubmitted = po.Status,
                     TransactionType = po.TransactionType,
+                    ApprovalStatus = isMagnemiteDealer
+                        ? po.ApprovalStatus
+                        : (string.Equals(po.TransactionType, "B2B", StringComparison.OrdinalIgnoreCase)
+                            ? "NotRequired"
+                            : po.ApprovalStatus),
+                    ApprovalReason = po.ApprovalReason,
                     Remarks = po.Remarks,
                     LocCode = po.LocCode,
                     SubOrderType = po.SubOrderType,
@@ -316,6 +339,7 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
 
                         return new PurchaseOrderItemViewModel
                         {
+                            DetailId = d.Id,
                             ItemCode = d.ItemCode,
                             Qty = d.Qty,
                             Rate = d.Rate,
@@ -344,7 +368,7 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
             }
         }
 
-        public async Task<PagedResponse<PurchaseOrderResponseViewModel>> GetPOListAsync(string? dealerCode, string orderType, int pageIndex, int pageSize, PurchaseOrderSearchViewModel purchaseOrderSearchViewModel)
+        public async Task<PagedResponse<PurchaseOrderResponseViewModel>> GetPOListAsync(string? dealerCode, string orderType, int pageIndex, int pageSize, PurchaseOrderSearchViewModel purchaseOrderSearchViewModel, CancellationToken cancellationToken = default, IEnumerable<string>? customerCodes = null)
         {
             IQueryable<PurchaseOrder> query = _context.PurchaseOrders
                 .AsNoTracking()
@@ -353,6 +377,17 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
             if (!string.IsNullOrWhiteSpace(dealerCode))
             {
                 query = query.Where(x => x.CustomerCode == dealerCode);
+            }
+
+            if (customerCodes != null)
+            {
+                var allowedCodes = customerCodes
+                    .Where(code => !string.IsNullOrWhiteSpace(code))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (allowedCodes.Count == 0)
+                    return new PagedResponse<PurchaseOrderResponseViewModel>();
+                query = query.Where(x => allowedCodes.Contains(x.CustomerCode));
             }
 
             if (purchaseOrderSearchViewModel.DateFrom.HasValue)
@@ -378,11 +413,31 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                 query = query.Where(x => x.Ponumber == purchaseOrderSearchViewModel.PurchaseNo);
             }
 
+            if (!string.IsNullOrWhiteSpace(purchaseOrderSearchViewModel.SearchTerm))
+            {
+                var searchTerm = purchaseOrderSearchViewModel.SearchTerm.Trim();
+                query = query.Where(x =>
+                    x.Ponumber.Contains(searchTerm) ||
+                    x.CustomerCode.Contains(searchTerm) ||
+                    (x.LocCode != null && x.LocCode.Contains(searchTerm)) ||
+                    (x.LedgerCode != null && x.LedgerCode.Contains(searchTerm)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(purchaseOrderSearchViewModel.TransactionType))
+            {
+                query = query.Where(x => x.TransactionType == purchaseOrderSearchViewModel.TransactionType);
+            }
+
+            if (!string.IsNullOrWhiteSpace(purchaseOrderSearchViewModel.ApprovalStatus))
+            {
+                query = query.Where(x => x.ApprovalStatus == purchaseOrderSearchViewModel.ApprovalStatus);
+            }
+
             var poList = await query
                 .OrderByDescending(x => x.CreatedDate)
                 .Skip((pageIndex - 1) * pageSize)
                 .Take(pageSize)
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             if (!poList.Any())
                 return new PagedResponse<PurchaseOrderResponseViewModel>();
@@ -394,20 +449,35 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
             var details = await _context.PurchaseOrderDetails
                 .AsNoTracking()
                 .Where(x => poNumbers.Contains(x.Ponumber))
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
+
+            var itemCodes = details
+                .Select(detail => detail.ItemCode)
+                .Distinct()
+                .ToList();
+            var itemDescriptions = await _context.ItemMasters
+                .AsNoTracking()
+                .Where(item => itemCodes.Contains(item.Itemcode))
+                .ToDictionaryAsync(item => item.Itemcode, item => item.Itemdesc, cancellationToken);
 
             var taxes = await _context.TaxDetails
                 .AsNoTracking()
                 .Where(x => poNumbers.Contains(x.Ponumber))
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             var ledgerMasters = await _context.LedgerMasters
                 .AsNoTracking()
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             var locationMasters = await _context.LocationMasters
                 .AsNoTracking()
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
+
+            var magnemiteDealerCodes = await _context.DealerMasters
+                .AsNoTracking()
+                .Where(dealer => dealer.Compname.Contains("MAGNEMITE MOTO LLP"))
+                .Select(dealer => dealer.Dealercode)
+                .ToListAsync(cancellationToken);
 
             var result = poList.Select(po =>
             {
@@ -423,6 +493,12 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                     TotalAmount = po.Amount.GetValueOrDefault(),
                     IsSubmitted = po.Status,
                     TransactionType = po.TransactionType,
+                    ApprovalStatus = magnemiteDealerCodes.Contains(po.CustomerCode)
+                        ? po.ApprovalStatus
+                        : (string.Equals(po.TransactionType, "B2B", StringComparison.OrdinalIgnoreCase)
+                            ? "NotRequired"
+                            : po.ApprovalStatus),
+                    ApprovalReason = po.ApprovalReason,
                     Remarks = po.Remarks,
                     LocCode = po.LocCode,
                     LedgerCode = po.LedgerCode,
@@ -437,7 +513,9 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
 
                     Items = poDetails.Select(d => new PurchaseOrderItemViewModel
                     {
+                        DetailId = d.Id,
                         ItemCode = d.ItemCode,
+                        ItemDescription = itemDescriptions.GetValueOrDefault(d.ItemCode) ?? string.Empty,
                         Qty = d.Qty,
                         Rate = d.Rate.GetValueOrDefault(),
                         MRP = d.Mrp.GetValueOrDefault(),
@@ -457,7 +535,7 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                 };
             }).ToList();
 
-            int totalRecords = await query.CountAsync();
+            int totalRecords = await query.CountAsync(cancellationToken);
 
             return new PagedResponse<PurchaseOrderResponseViewModel>
             {
@@ -624,13 +702,68 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
             await _context.SaveChangesAsync();
         }
 
-        public async Task<(bool Exists, bool Submitted, string? ReferenceNo)> GetSubmitStateAsync(string poNumber)
+        public async Task<(bool Exists, bool Submitted, string? ReferenceNo)> GetSubmitStateAsync(string poNumber, CancellationToken cancellationToken = default)
         {
             var po = await _context.PurchaseOrders.AsNoTracking()
                 .Where(x => x.Ponumber == poNumber)
                 .Select(x => new { x.Status, x.ReferenceNo })
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(cancellationToken);
             return po == null ? (false, false, null) : (true, po.Status == true, po.ReferenceNo);
+        }
+
+        public async Task<(bool Exists, bool RequiresApproval, string? ApprovalStatus)> GetPOApprovalStateAsync(
+            string poNumber,
+            CancellationToken cancellationToken = default)
+        {
+            var po = await _context.PurchaseOrders.AsNoTracking()
+                .Where(x => x.Ponumber == poNumber)
+                .Select(x => new { x.OrderType, x.TransactionType, x.ApprovalStatus, x.CustomerCode })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (po is null)
+                return (false, false, null);
+
+            var isMagnemiteDealer = await _context.DealerMasters.AsNoTracking()
+                .AnyAsync(dealer =>
+                    dealer.Dealercode == po.CustomerCode &&
+                    dealer.Compname.Contains("MAGNEMITE MOTO LLP"),
+                    cancellationToken);
+            var requiresApproval = isMagnemiteDealer &&
+                string.Equals(po.OrderType, "Spares", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(po.TransactionType, "B2B", StringComparison.OrdinalIgnoreCase);
+            return (true, requiresApproval, po.ApprovalStatus);
+        }
+
+        public async Task<PurchaseOrderApprovalUpdateResult> DecidePOApprovalAsync(
+            string poNumber,
+            string status,
+            string? reason,
+            string userId,
+            string reviewerName,
+            DateTime reviewedAt,
+            CancellationToken cancellationToken = default)
+        {
+            var exists = await _context.PurchaseOrders.AsNoTracking()
+                .AnyAsync(x => x.Ponumber == poNumber, cancellationToken);
+            if (!exists)
+                return PurchaseOrderApprovalUpdateResult.NotFound;
+
+            var updated = await _context.PurchaseOrders
+                .Where(x => x.Ponumber == poNumber &&
+                    x.OrderType == "Spares" &&
+                    x.TransactionType == "B2B" &&
+                    x.ApprovalStatus == "Pending")
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.ApprovalStatus, status)
+                    .SetProperty(x => x.ApprovalReason, reason)
+                    .SetProperty(x => x.ApprovalReviewedBy, userId)
+                    .SetProperty(x => x.ApprovalReviewedByName, reviewerName)
+                    .SetProperty(x => x.ApprovalReviewedAt, reviewedAt),
+                    cancellationToken);
+
+            return updated == 1
+                ? PurchaseOrderApprovalUpdateResult.Updated
+                : PurchaseOrderApprovalUpdateResult.Conflict;
         }
 
         public async Task<bool> UpdatePOStatusAsync(UpdatePOStatusViewModel updatePOStatusViewModel)

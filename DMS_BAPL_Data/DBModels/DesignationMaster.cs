@@ -13,6 +13,8 @@ public partial class DesignationMaster
 
     public int? DepartmentId { get; set; }
 
+    public string ApplicableTo { get; set; } = "BGEmployee";
+
     public bool IsActive { get; set; }
 
     public string? CreatedBy { get; set; }

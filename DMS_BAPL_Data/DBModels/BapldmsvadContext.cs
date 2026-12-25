@@ -6186,6 +6186,9 @@ public partial class BapldmsvadContext : DbContext
                 .HasDefaultValueSql("(getdate())")
                 .HasColumnType("datetime");
             entity.Property(e => e.DesignationName).HasMaxLength(150);
+            entity.Property(e => e.ApplicableTo)
+                .HasMaxLength(20)
+                .HasDefaultValue("BGEmployee");
             entity.Property(e => e.IsActive).HasDefaultValue(true);
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
             entity.Property(e => e.ModifiedDate).HasColumnType("datetime");
@@ -8429,6 +8432,13 @@ public partial class BapldmsvadContext : DbContext
             entity.ToTable("PurchaseOrder");
 
             entity.Property(e => e.Amount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.ApprovalStatus).HasMaxLength(30);
+            entity.Property(e => e.ApprovalReason).HasMaxLength(2000);
+            entity.Property(e => e.ApprovalRequestedBy).HasMaxLength(450);
+            entity.Property(e => e.ApprovalRequestedAt).HasColumnType("datetime2");
+            entity.Property(e => e.ApprovalReviewedBy).HasMaxLength(450);
+            entity.Property(e => e.ApprovalReviewedByName).HasMaxLength(200);
+            entity.Property(e => e.ApprovalReviewedAt).HasColumnType("datetime2");
             entity.Property(e => e.ConsigneeCode)
                 .HasMaxLength(100)
                 .IsUnicode(false);
@@ -8463,7 +8473,7 @@ public partial class BapldmsvadContext : DbContext
                 .HasMaxLength(100)
                 .IsUnicode(false);
             entity.Property(e => e.SubOrderType)
-                .HasMaxLength(10)
+                .HasMaxLength(20)
                 .IsUnicode(false);
             entity.Property(e => e.TestCertificate)
                 .HasMaxLength(100)
