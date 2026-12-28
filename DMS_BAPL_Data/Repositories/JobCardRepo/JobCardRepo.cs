@@ -870,6 +870,17 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
 
 
+                    // 28.12.2026 typed search: only the first ChassisMatchLimit matching imported sales (chassis starting with
+                    // the text first) go through the look-ups below - "p6" matched almost every imported sale and each one
+                    // was looked up in full, which is what kept "Searching chassis..." busy for every Job Type except PDI
+                    if (t != null)
+                    {
+                        var dmsMatch = await dmsSalesQuery.Select(s => s.ChassisNo!).Distinct()
+                            .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
+                            .Take(ChassisMatchLimit).ToListAsync();
+                        dmsSalesQuery = dmsSalesQuery.Where(s => dmsMatch.Contains(s.ChassisNo!));
+                    }
+
                     var dmsSalesRows = await (
                                         from s in dmsSalesQuery
                                         join v in _context.ChassisDetails
