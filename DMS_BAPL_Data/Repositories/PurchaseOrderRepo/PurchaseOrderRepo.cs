@@ -347,6 +347,7 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                             LineAmount = d.LineAmount,
                             Subsidy = d.Subsidy,
                             ItemDescription = item?.Itemdesc,
+                            HsnCode = item?.Hsncode,
                             LineNumber = d.LineNumber,
 
                             Taxes = taxes

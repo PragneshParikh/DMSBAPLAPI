@@ -930,7 +930,7 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
             );
 
             var response = await client.PostAsync(
-                "https://uatbaplai-cpapc4h7gvdkfxh4.centralindia-01.azurewebsites.net/api/BAPLSOHeader",
+                "https://baplliveai.azurewebsites.net/api/BAPLSOHeader",
                 content,
                 cancellationToken
             );
