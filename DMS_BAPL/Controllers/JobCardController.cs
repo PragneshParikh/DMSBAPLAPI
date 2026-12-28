@@ -43,7 +43,8 @@ namespace DMS_BAPL_Api.Controllers
 
                 var jobTypes = await _jobCardRepo.GetJobtype();
 
-                return Ok(jobTypes);
+                // 28.12.2026 B2C job card: no B2B Job Types (Job Category)
+                return Ok(await DMS_BAPL_Api.Security.JobCategoryFilter.ExceptB2BAsync(HttpContext, "JobType", jobTypes, "jobTypeId", "id"));
             }
             catch (Exception ex)
             {
@@ -87,7 +88,7 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 var serviceHeads = await _jobCardRepo.GetServiceHead(jobTypeId);
-                return Ok(serviceHeads);
+                return Ok(await DMS_BAPL_Api.Security.JobCategoryFilter.ExceptB2BAsync(HttpContext, "ServiceHead", serviceHeads, "serviceHeadId", "id"));
             }
             catch (Exception ex)
             {
@@ -109,7 +110,7 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 var serviceTypes = await _jobCardRepo.GetServiceType(serviceHeadId);
-                return Ok(serviceTypes);
+                return Ok(await DMS_BAPL_Api.Security.JobCategoryFilter.ExceptB2BAsync(HttpContext, "ServiceType", serviceTypes, "serviceTypeId", "id"));
             }
             catch (Exception ex)
             {
@@ -204,7 +205,7 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 var jobSources = await _jobCardRepo.GetJobSource();
-                return Ok(jobSources);
+                return Ok(await DMS_BAPL_Api.Security.JobCategoryFilter.ExceptB2BAsync(HttpContext, "JobSource", jobSources, "jobSourceId", "id"));
             }
             catch (Exception ex)
             {

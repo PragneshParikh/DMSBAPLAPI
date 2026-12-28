@@ -386,11 +386,8 @@ namespace DMS_BAPL_Api.Controllers
 
                 var result = await _materialTransferService.DeleteMaterialsByJobId(jobId, isSuperAdmin, userId);
 
-                if (result.DeletedCount > 0)
-                {
-                    await _jobCardRepo.UpdateMaterialTransferStatus(jobId, false);
-                    await _jobCardRepo.MarkJobCardAsDeleted(jobId, userId);
-                }
+                // 28.12.2026 the job card itself stays (it was being marked deleted here). The service has already
+                // returned the stock, removed the job's repair bill and set the job card back to Open / FFIR status.
 
                 return Ok(result);
             }

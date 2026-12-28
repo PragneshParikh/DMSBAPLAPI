@@ -321,10 +321,20 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // 24.12.2026 typed search: only chassis / reg nos containing the text (the job card's chassis box
                 // asks this while the full list is still loading, so a match shows in a second instead of minutes)
                 var t = string.IsNullOrWhiteSpace(term) ? null : term.Trim();
+                // 28.12.2026 typed search was slow for short text ("p6" matches almost every chassis): the heavy query
+                // below ran for all of them. Now the matching chassis numbers are picked first (cheap, at most
+                // ChassisMatchLimit, chassis starting with the text first) and only those go through the heavy query.
+                const int ChassisMatchLimit = 60;
 
                 if (jobTypeId == 1)
                 {
                     // ===================== PDI =====================
+                    List<string>? pdiMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
+                        .Where(v => v.SaleDate == null
+                                 && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
+                                 && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t))))
+                        .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
+                        .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                     var data = await (
                         from h in _context.LotinspectionHeaders
 
@@ -366,7 +376,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         where h.IsLotInspected == true
                            && v.SaleDate == null
                            && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
-                           && (t == null || v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)))
+                           && (pdiMatch == null || pdiMatch.Contains(v.ChassisNo))
 
                         select new LotInspectionChassisVM
                         {
@@ -586,6 +596,17 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                   
                         // ===================== SALE / SERVICE (DMS_VehicleSales + VehicleSaleBill) =====================
+                        List<string>? saleMatch = t == null ? null : await (
+                                from d in _context.VehicleSaleBillDetails.AsNoTracking()
+                                join h in _context.VehicleSaleBillHeaders.AsNoTracking() on d.VehicleSaleBillId equals h.Id
+                                where h.IsDeleted != true
+                                   && (isSuperAdmin || (h.DealerCode != null && h.DealerCode.Trim().ToUpper() == normalizedDealerCode))
+                                   && d.ChassisNo != null
+                                   && (d.ChassisNo.Contains(t) || (d.RegNo != null && d.RegNo.Contains(t)))
+                                select d.ChassisNo!)
+                            .Distinct()
+                            .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
+                            .Take(ChassisMatchLimit).ToListAsync();
                         var rows = await (
                             from vsd in _context.VehicleSaleBillDetails
                             join vsh in _context.VehicleSaleBillHeaders
@@ -640,7 +661,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             where vsh.IsDeleted != true
                                && (isSuperAdmin ||
                                    (vsh.DealerCode != null && vsh.DealerCode.Trim().ToUpper() == normalizedDealerCode))
-                               && (t == null || vsd.ChassisNo.Contains(t) || (vsd.RegNo != null && vsd.RegNo.Contains(t)))
+                               && (saleMatch == null || saleMatch.Contains(vsd.ChassisNo))
 
                             select new
                             {
@@ -694,10 +715,14 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         var citiesList = await _context.Cities.AsNoTracking().ToListAsync();
                         var statesList = await _context.States.AsNoTracking().ToListAsync();
 
+                        List<string>? historyMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
+                            .Where(v => v.ChassisNo != null && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t))))
+                            .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
+                            .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                         var serviceHistoryQuery =
                             from v in _context.ChassisDetails.AsNoTracking()
                             where v.ChassisNo != null && v.ChassisNo.Trim() != ""
-                               && (t == null || v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)))
+                               && (historyMatch == null || historyMatch.Contains(v.ChassisNo))
 
                             join lm in _context.LedgerMasters.AsNoTracking()
                                 on v.LedgerId equals lm.Id into lmGroup

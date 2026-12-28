@@ -71,7 +71,7 @@ namespace DMS_BAPL_Utils.Helpers
             [5] = new("/workshop/item-master", 103),
             [7] = new("/api-tracking", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "View Payload") }),
             [8] = new("/battery-capacity-master", 39),
-            [23] = new("/job-card", 31, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "PDI Checklist"), new(MenuPermission.Extra4, "Search chassis across all dealers") }),
+            [23] = new("/job-card", 31, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "PDI Checklist"), new(MenuPermission.Extra4, "Search chassis across all dealers"), new(MenuPermission.Extra5, "Change customer ledger") }),
             [24] = new("/kit-creation", 39),
             [29] = new("/material-transfer", 559),
             [33] = new("/parts-po-list", 551),
@@ -87,6 +87,11 @@ namespace DMS_BAPL_Utils.Helpers
             [58] = new("/stock-summary-detail", 33),
             [63] = new("/department-master", 47),
             [64] = new("/designation-master", 47),
+            // 28.12.2026 job masters: Add / Edit (incl. Job Category) / Delete / Excel export
+            [68] = new("/job-type-master", 47),
+            [69] = new("/service-head-master", 47),
+            [70] = new("/service-type-master", 47),
+            [71] = new("/job-source-master", 47),
             [66] = new("/free-service-claim", 51, new MenuExtraAction[] { new(MenuPermission.Extra1, "Generate Invoice") }),
             [73] = new("/vehicle-info", 5),
             [74] = new("/warranty-job-card-claim", 571),
@@ -129,7 +134,7 @@ namespace DMS_BAPL_Utils.Helpers
             [157] = new("/historical-zero-hours-job-data", 33),
             [158] = new("/parts-d2d-report", 33),
             [159] = new("/new-zero-hours", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "Sync") }),
-            [160] = new("/b2bjobcards", 7, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "Search chassis across all dealers") }),
+            [160] = new("/b2bjobcards", 7, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "Search chassis across all dealers"), new(MenuPermission.Extra4, "Change customer ledger") }),
             [161] = new("/ffir-verification", 417),
             [162] = new("/ffir-report", 33),
             [166] = new("/historical-free-service-claim-report", 33),
@@ -147,6 +152,14 @@ namespace DMS_BAPL_Utils.Helpers
             [183] = new("/fast-slow-moving-parts", 33),
             [184] = new("/dc-info", 47),
             [188] = new("/dealer-challan-approval", 429, new MenuExtraAction[] { new(MenuPermission.Extra1, "Send to General Manager") }),
+            // 28.12.2026 Dealer Employee Rights: View, Save (Edit), "Use location role" (Delete)
+            [189] = new("/employee-rights", 13),
+            // B2B historical reports: View + Excel export
+            [190] = new("/historical-b2b-job-report", 33),
+            [191] = new("/historical-b2b-material-transfer", 33),
+            [192] = new("/historical-b2b-repair-bill", 33),
+            // B2B Priority Master: Add / Edit / Delete
+            [194] = new("/b2b-priority-master", 15),
         };
     }
 }

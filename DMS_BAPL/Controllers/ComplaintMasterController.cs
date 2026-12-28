@@ -24,11 +24,14 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<IActionResult> GetComplaintMasterList()
+        public async Task<IActionResult> GetComplaintMasterList([FromQuery] string? jobCategory = null)
         {
             try
             {
                 var result = await _complaintMaster.GetComplaintMasterList();
+                // 28.12.2026 ?jobCategory=B2C (B2C job card): no B2B complaints. Without it (Complaint Master page): all.
+                if (string.Equals(jobCategory, "B2C", StringComparison.OrdinalIgnoreCase))
+                    return Ok(await DMS_BAPL_Api.Security.JobCategoryFilter.ExceptB2BAsync(HttpContext, "Complaint", result, "id"));
                 return Ok(result);
             }
             catch (Exception ex)

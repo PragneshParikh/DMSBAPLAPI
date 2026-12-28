@@ -874,6 +874,8 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                             : ffir != null && ffir.Ffirstatus == "Closed" ? "FFIR Closed"
                             : ffir != null ? "FFIR Created"
                             : "Open";
+                        // 28.12.2026 repair bill step empty again: the invoice number belonged to the deleted bill
+                        jobCardHeader.InvoiceNo = null;
 
                         await _context.SaveChangesAsync();
                     }

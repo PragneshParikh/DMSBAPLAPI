@@ -28,13 +28,15 @@ namespace DMS_BAPL_Data.Repositories.ComplaintMasterRepo
             {
               return await (
                        from c in _context.ComplaintMasters
+                       // 28.12.2026 left join: the B2B complaints copied from JobCardScanner have no group
                        join g in _context.GroupMasters
-                           on c.GroupName equals g.Id
+                           on c.GroupName equals g.Id into gj
+                       from g in gj.DefaultIfEmpty()
                        select new ComplaintMasterViewModel
                        {
                            Id = c.Id,
                            ComplaintName = c.ComplaintName,
-                           ComplaintGroupName = g.GroupName,
+                           ComplaintGroupName = g != null ? g.GroupName : null,
                            GroupName = c.GroupName,
                            IsActive = c.Status
                        })

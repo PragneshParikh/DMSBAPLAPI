@@ -174,17 +174,24 @@ namespace DMS_BAPL_Data.Services.MaterialTransferService
             {
                 if (!groupedItems.Any(x => x.ItemCode == existing.ItemCode))
                 {
+                    // 28.12.2026 a removed part goes back to the stock of the same dealer and location
+                    // (dealer / location were missing, so the returned qty never reached Parts Stock Details)
                     var stockTransaction = new PartsInventory
                     {
                         TransId = Guid.NewGuid().ToString(),
                         ItemCode = existing.ItemCode,
                         VoucherNo = null!,
-                        TransType = "PO",
+                        TransType = "SD",
                         BatchNo = "Batch 1",
                         BatchTransQty = existing.Quantity,
                         BatchOpeningQty = 0,
                         BatchClosingQty = 0,
-                        TransDate = DateOnly.FromDateTime(DateTime.Now)
+                        TransDate = DateOnly.FromDateTime(DateTime.Now),
+                        DealerLocation = existing.DealerLocation ?? existing.Location ?? source.Location,
+                        VendorCode = existing.DealerCode ?? source.DealerCode,
+                        Potype = source.B2BJobCardId.HasValue ? "B2B" : "B2C",
+                        CreatedBy = source.CreatedBy,
+                        CreatedDate = DateTime.Now
                     };
 
                     await _partInventoryService.UpdateIncoming(stockTransaction);

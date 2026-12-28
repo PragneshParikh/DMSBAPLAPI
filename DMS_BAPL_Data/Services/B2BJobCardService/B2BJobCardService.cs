@@ -92,10 +92,61 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
         }
 
         // ===================================================================== masters
-        private async Task<List<JcsServiceMenuMaster>> MenuRowsAsync(CancellationToken ct) =>
-            await _db.ServiceMenuMasters.AsNoTracking().Where(r => r.IsActive)
+        private sealed class JobCategoryRow { public string MasterName { get; set; } = ""; public int MasterId { get; set; } public string? JobCategory { get; set; } }
+        private sealed class PriorityRow { public int Id { get; set; } public string PriorityName { get; set; } = ""; public int SortOrder { get; set; } }
+
+        /// <summary>
+        /// 28.12.2026 B2B Job Type -> Service Head -> Priority now come from the DMS masters: Job Type Master and
+        /// Service Head Master rows whose Job Category is B2B or Both (dbo.MasterJobCategory, no row = B2C) and the
+        /// active rows of dbo.B2BPriorityMaster. Same row shape as JobCardScanner's ServiceMenuMasters, so the form
+        /// cascade and the save checks are unchanged. Until docs/05_job_category_b2b_priority.sql has been run (or
+        /// while no priority is active) the JobCardScanner Service Menu Master is used as before.
+        /// </summary>
+        private async Task<List<JcsServiceMenuMaster>> MenuRowsAsync(CancellationToken ct)
+        {
+            try
+            {
+                var priorities = await _dms.Database.SqlQuery<PriorityRow>(
+                        $"SELECT Id, PriorityName, SortOrder FROM dbo.B2BPriorityMaster WHERE IsActive = 1").ToListAsync(ct);
+                if (priorities.Count > 0)
+                {
+                    var cats = await _dms.Database.SqlQuery<JobCategoryRow>(
+                            $"SELECT MasterName, MasterId, JobCategory FROM dbo.MasterJobCategory").ToListAsync(ct);
+                    bool IsB2B(string master, int id)
+                    {
+                        var c = cats.FirstOrDefault(x => x.MasterId == id && string.Equals(x.MasterName, master, StringComparison.OrdinalIgnoreCase))?.JobCategory;
+                        // no row = B2C (the DMS masters that existed before were all B2C)
+                        return c != null && (c.Equals("B2B", StringComparison.OrdinalIgnoreCase) || c.Equals("Both", StringComparison.OrdinalIgnoreCase));
+                    }
+                    var jobTypes = (await _dms.JobTypes.AsNoTracking().Select(j => new { j.Id, j.JobTypeName }).ToListAsync(ct))
+                        .Where(j => IsB2B("JobType", j.Id)).ToList();
+                    var heads = (await _dms.ServiceHeads.AsNoTracking().Select(h => new { h.Id, h.JobTypeId, h.ServiceHeadName }).ToListAsync(ct))
+                        .Where(h => IsB2B("ServiceHead", h.Id)).ToList();
+                    var rows = new List<JcsServiceMenuMaster>();
+                    foreach (var jt in jobTypes.OrderBy(j => j.JobTypeName))
+                        foreach (var h in heads.Where(h => h.JobTypeId == jt.Id).OrderBy(h => h.ServiceHeadName))
+                            foreach (var p in priorities.OrderBy(p => p.SortOrder).ThenBy(p => p.PriorityName))
+                                rows.Add(new JcsServiceMenuMaster
+                                {
+                                    Id = Guid.NewGuid(), JobTypeId = jt.Id, JobTypeName = jt.JobTypeName ?? "", ServiceHeadId = h.Id,
+                                    ServiceHeadName = h.ServiceHeadName ?? "", PriorityValue = p.PriorityName, PriorityLabel = p.PriorityName,
+                                    SortOrder = p.SortOrder, IsActive = true
+                                });
+                    return rows;
+                }
+            }
+            catch (SqlException ex)
+            {
+                _logger.LogInformation("B2B masters: DMS Job Category / B2B Priority tables not available ({Message}) - JobCardScanner Service Menu Master used", ex.Message);
+            }
+            return await _db.ServiceMenuMasters.AsNoTracking().Where(r => r.IsActive)
                 .OrderBy(r => r.SortOrder).ThenBy(r => r.JobTypeName).ThenBy(r => r.ServiceHeadName).ThenBy(r => r.PriorityValue)
                 .ToListAsync(ct);
+        }
+
+        /// <summary>JobCardScanner keeps only Normal / High / Urgent: a DMS priority with another name is stored as Normal</summary>
+        private static JcsJobCardPriority ToScannerPriority(string? name) =>
+            Enum.TryParse<JcsJobCardPriority>((name ?? "").Trim(), true, out var p) ? p : JcsJobCardPriority.Normal;
 
         public async Task<List<B2BIdNameDto>> GetJobTypesAsync(CancellationToken ct) =>
             (await MenuRowsAsync(ct)).GroupBy(r => r.JobTypeId)
@@ -110,7 +161,32 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
                 .GroupBy(r => r.PriorityLabel, StringComparer.OrdinalIgnoreCase)
                 .Select(g => new B2BPriorityDto { Value = g.First().PriorityLabel, Label = g.First().PriorityValue }).ToList();
 
-        public async Task<List<B2BComplaintDto>> GetComplaintsAsync(CancellationToken ct) =>
+        /// <summary>28.12.2026 B2B complaints: DMS Complaint Master rows with Job Category B2B / Both (active);
+        /// JobCardScanner ComplaintMasters until docs/06 has been run</summary>
+        public async Task<List<B2BComplaintDto>> GetComplaintsAsync(CancellationToken ct)
+        {
+            try
+            {
+                var b2b = (await _dms.Database.SqlQuery<int>(
+                        $"SELECT MasterId AS Value FROM dbo.MasterJobCategory WHERE MasterName = 'Complaint' AND JobCategory IN ('B2B','Both')").ToListAsync(ct)).ToHashSet();
+                if (b2b.Count > 0)
+                {
+                    var rows = await _dms.ComplaintMasters.AsNoTracking().Where(c => c.Status == true)
+                        .Select(c => new { c.Id, c.ComplaintName }).ToListAsync(ct);
+                    return rows.Where(c => b2b.Contains(c.Id) && !string.IsNullOrWhiteSpace(c.ComplaintName))
+                        .OrderBy(c => c.ComplaintName)
+                        .Select((c, i) => new B2BComplaintDto { Id = new Guid(c.Id, 0, 0, new byte[8]), ComplaintText = c.ComplaintName!.Trim(), SortOrder = i + 1 })
+                        .ToList();
+                }
+            }
+            catch (SqlException ex)
+            {
+                _logger.LogInformation("B2B complaints: DMS Job Category not available ({Message}) - JobCardScanner list used", ex.Message);
+            }
+            return await ScannerComplaintsAsync(ct);
+        }
+
+        private async Task<List<B2BComplaintDto>> ScannerComplaintsAsync(CancellationToken ct) =>
             await _db.ComplaintMasters.AsNoTracking().Where(c => c.IsActive)
                 .OrderBy(c => c.SortOrder).ThenBy(c => c.ComplaintText)
                 .Select(c => new B2BComplaintDto { Id = c.Id, ComplaintText = c.ComplaintText, SortOrder = c.SortOrder })
@@ -681,13 +757,13 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
             if (req.JobTypeId is null or <= 0) throw new B2BValidationException("Job Type is required.");
             if (req.ServiceHeadId is null or <= 0) throw new B2BValidationException("Service Head is required.");
             if (string.IsNullOrWhiteSpace(req.Priority)) throw new B2BValidationException("Priority is required.");
-            var menu = await _db.ServiceMenuMasters.AsNoTracking()
-                .Where(r => r.IsActive && r.JobTypeId == req.JobTypeId && r.ServiceHeadId == req.ServiceHeadId)
-                .ToListAsync(ct);
-            if (menu.Count == 0) throw new B2BValidationException("This Job Type / Service Head combination is not in the Service Menu Master.");
+            var menu = (await MenuRowsAsync(ct))
+                .Where(r => r.JobTypeId == req.JobTypeId && r.ServiceHeadId == req.ServiceHeadId)
+                .ToList();
+            if (menu.Count == 0) throw new B2BValidationException("This Job Type / Service Head is not set up for B2B (Job Type / Service Head Master - Job Category).");
             var menuRow = menu.FirstOrDefault(r => string.Equals(r.PriorityLabel, req.Priority.Trim(), StringComparison.OrdinalIgnoreCase));
             if (menuRow == null) throw new B2BValidationException("Priority is not valid for this Job Type / Service Head.");
-            var priority = Enum.TryParse<JcsJobCardPriority>(menuRow.PriorityLabel, true, out var p) ? p : JcsJobCardPriority.Normal;
+            var priority = ToScannerPriority(menuRow.PriorityLabel);
 
             // ---- workshop
             var locCode = Clean(req.ServiceLocationCode, 20);
@@ -904,12 +980,13 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
                 var label = req.Priority.Trim();
                 if (jc.BaplJobTypeId.HasValue && jc.BaplServiceHeadId.HasValue)
                 {
-                    var ok = await _db.ServiceMenuMasters.AsNoTracking().AnyAsync(r => r.IsActive
-                        && r.JobTypeId == jc.BaplJobTypeId && r.ServiceHeadId == jc.BaplServiceHeadId && r.PriorityLabel == label, ct);
+                    // job cards made before the DMS B2B masters carry JobCardScanner ids: only the priority name is checked then
+                    var rows = await MenuRowsAsync(ct);
+                    var own = rows.Where(r => r.JobTypeId == jc.BaplJobTypeId && r.ServiceHeadId == jc.BaplServiceHeadId).ToList();
+                    var ok = (own.Count > 0 ? own : rows).Any(r => string.Equals(r.PriorityLabel, label, StringComparison.OrdinalIgnoreCase));
                     if (!ok) throw new B2BValidationException("Priority is not valid for this job card's Job Type / Service Head.");
                 }
-                if (!Enum.TryParse<JcsJobCardPriority>(label, true, out var pr)) throw new B2BValidationException("Priority is not valid.");
-                jc.Priority = pr;
+                jc.Priority = ToScannerPriority(label);
             }
             if (req.ExpectedDeliveryAt.HasValue)
                 jc.ExpectedDeliveryAt = req.ExpectedDeliveryAt.Value.Kind == DateTimeKind.Local ? req.ExpectedDeliveryAt.Value.ToUniversalTime() : req.ExpectedDeliveryAt.Value;
@@ -936,14 +1013,13 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
             if (req.JobTypeId is null or <= 0) throw new B2BValidationException("Job Type is required.");
             if (req.ServiceHeadId is null or <= 0) throw new B2BValidationException("Service Head is required.");
             if (string.IsNullOrWhiteSpace(req.Priority)) throw new B2BValidationException("Priority is required.");
-            var menu = await _db.ServiceMenuMasters.AsNoTracking()
-                .Where(r => r.IsActive && r.JobTypeId == req.JobTypeId && r.ServiceHeadId == req.ServiceHeadId)
-                .ToListAsync(ct);
+            var menu = (await MenuRowsAsync(ct))
+                .Where(r => r.JobTypeId == req.JobTypeId && r.ServiceHeadId == req.ServiceHeadId)
+                .ToList();
             var menuRow = menu.FirstOrDefault(r =>
                 string.Equals(r.PriorityLabel, req.Priority.Trim(), StringComparison.OrdinalIgnoreCase));
             if (menuRow == null) throw new B2BValidationException("Job Type, Service Head, or Priority is not valid.");
-            if (!Enum.TryParse<JcsJobCardPriority>(menuRow.PriorityLabel, true, out var priority))
-                throw new B2BValidationException("Priority is not valid.");
+            var priority = ToScannerPriority(menuRow.PriorityLabel);
 
             var locationCode = Clean(req.ServiceLocationCode, 20);
             if (locationCode == null) throw new B2BValidationException("Service Location (workshop) is required.");

@@ -780,7 +780,7 @@ namespace DMS_BAPL_Data.Repositories.MaterialTransferRepo
                 if (!isSuperAdmin)
                 {
                     var isBilled = await _context.RepairBillHeaders
-                        .AnyAsync(x => x.JobId == jobId && x.RepairbillStatus == "Billed");
+                        .AnyAsync(x => x.JobId == jobId && x.IsDelete != true && x.RepairbillStatus == "Billed");
 
                     if (isBilled)
                         throw new InvalidOperationException("This job card has already been billed and its material transfer cannot be deleted.");
@@ -790,8 +790,26 @@ namespace DMS_BAPL_Data.Repositories.MaterialTransferRepo
                     .Where(x => x.JobId == jobId)
                     .ExecuteDeleteAsync();
 
+                // 28.12.2026 the material transfer is gone, so the repair bill built on it goes too (repair bill step
+                // empty again): soft-delete the job's live repair bill(s) and clear the job card's invoice number.
+                // The job card status is recalculated afterwards (UpdateMaterialTransferStatus -> Open / FFIR).
+                if (result > 0)
+                {
+                    var liveBills = await _context.RepairBillHeaders
+                        .Where(x => x.JobId == jobId && x.IsDelete != true)
+                        .ToListAsync();
+                    foreach (var bill in liveBills)
+                    {
+                        bill.IsDelete = true;
+                        bill.UpdatedDate = DateTime.Now;
+                    }
+                    var job = await _context.JobCardHeaders.FirstOrDefaultAsync(x => x.Id == jobId);
+                    if (job != null && liveBills.Count > 0) job.InvoiceNo = null;
+                }
+
                 // ExecuteDeleteAsync bypasses the change tracker, so flush the pending
-                // stock-reversal rows staged earlier via IPartInventoryService.UpdateIncoming.
+                // stock-reversal rows staged earlier via IPartInventoryService.UpdateIncoming
+                // (and the repair bill / job card changes above).
                 await _context.SaveChangesAsync();
 
                 return result;
