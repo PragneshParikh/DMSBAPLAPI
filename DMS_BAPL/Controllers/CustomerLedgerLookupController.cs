@@ -27,7 +27,7 @@ namespace DMS_BAPL_Api.Controllers
             var t = (term ?? "").Trim();
 
             var q = _db.LedgerMasters.AsNoTracking()
-                .Where(l => l.LedgerType == "Party" || l.LedgerType == "Customer");
+                .Where(l => l.LedgerType == "Party");   // Customer Ledger page, Ledger Type = Party
             if (!string.IsNullOrWhiteSpace(dc)) q = q.Where(l => l.DealerCode == dc);
             if (t.Length > 0)
                 q = q.Where(l => (l.LedgerName != null && l.LedgerName.Contains(t)) || (l.MobileNumber != null && l.MobileNumber.Contains(t))
