@@ -54,7 +54,9 @@ namespace DMS_BAPL_Data.Services.DesignationService
         private static string? NormalizeAbbreviation(string? abbreviation)
         {
             var normalized = abbreviation?.Trim();
-            return string.IsNullOrEmpty(normalized) ? null : normalized;
+            return string.IsNullOrEmpty(normalized)
+                ? $"DESIG-{Guid.NewGuid():N}"
+                : normalized;
         }
 
     }

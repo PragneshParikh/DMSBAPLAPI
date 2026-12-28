@@ -35,6 +35,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public decimal? Subsidy { get; set; }
         public decimal? MRP { get; set; }
         public string ItemDescription { get; set; }
+        public string? HsnCode { get; set; }
         public int? LineNumber { get; set; }
         public List<TaxViewModel> Taxes { get; set; }
     }

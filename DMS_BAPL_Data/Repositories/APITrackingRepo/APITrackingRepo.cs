@@ -24,17 +24,33 @@ namespace DMS_BAPL_Data.Repositories.APITracking
         async Task<List<Apitracking>> IAPITrackingRepo.GetFilterRecords(DateTime startDate, DateTime endDate, string endPoint, string searchCriteria, string status)
         {
 
+            var from = startDate.Date;
+            var toExclusive = endDate.Date.AddDays(1);
             var query = _context.Apitrackings
-                    .Where(a => a.Dateofhit >= startDate && a.Dateofhit <= endDate);
+                    .Where(a => a.Dateofhit >= from && a.Dateofhit < toExclusive);
 
             if (!string.IsNullOrEmpty(endPoint))
             {
-                query = query.Where(a => a.Endpoint.ToLower() == endPoint);
+                var normalizedEndpoint = endPoint.Trim().ToLowerInvariant();
+                query = query.Where(a =>
+                    a.Endpoint.ToLower().StartsWith(normalizedEndpoint));
             }
 
             if (!string.IsNullOrEmpty(status))
             {
-                query = query.Where(a => a.Status.ToLower() == status);
+                var normalizedStatus = status.Trim().ToLowerInvariant();
+                query = normalizedStatus switch
+                {
+                    "success" => query.Where(a =>
+                        (a.Status != null && a.Status.StartsWith("2")) ||
+                        (a.Status != null && a.Status.ToLower() == "success")),
+                    "failed" => query.Where(a =>
+                        a.Status == null ||
+                        (!a.Status.StartsWith("2") &&
+                         a.Status.ToLower() != "success")),
+                    _ => query.Where(a => a.Status != null &&
+                        a.Status.ToLower() == normalizedStatus)
+                };
             }
 
             if (!string.IsNullOrEmpty(searchCriteria))
