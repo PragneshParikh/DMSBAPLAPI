@@ -131,8 +131,17 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 // 24.12.2026 term = typed text (3+ characters): only matching chassis / reg nos, answered quickly
+                DMS_BAPL_Data.Helpers.ChassisSearchTiming.Start();
                 var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle,
                     string.IsNullOrWhiteSpace(term) || term.Trim().Length < 2 ? null : term);   // 24.12.2026 from 2 characters
+                // 28.12.2026 step timings (F12 > Network > this request > Timing): shows which step is slow
+                var timing = DMS_BAPL_Data.Helpers.ChassisSearchTiming.Header();
+                if (timing != null)
+                {
+                    Response.Headers["Server-Timing"] = timing;
+                    Response.Headers["Access-Control-Expose-Headers"] = "Server-Timing";
+                    _logger.LogInformation("Chassis search {JobType} term={Term} rows={Rows}: {Timing}", jobTypeId, term, data?.Count, timing);
+                }
 
                 //if (data == null || !data.Any())
                 //{

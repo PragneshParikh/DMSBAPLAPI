@@ -607,6 +607,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             .Distinct()
                             .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
                             .Take(ChassisMatchLimit).ToListAsync();
+                        DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("sale-match");
                         var rows = await (
                             from vsd in _context.VehicleSaleBillDetails
                             join vsh in _context.VehicleSaleBillHeaders
@@ -795,6 +796,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }).ToList();
                     }
 
+                    DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("sale-bills");
                     var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
@@ -873,7 +875,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     // 28.12.2026 typed search: only the first ChassisMatchLimit matching imported sales (chassis starting with
                     // the text first) go through the look-ups below - "p6" matched almost every imported sale and each one
                     // was looked up in full, which is what kept "Searching chassis..." busy for every Job Type except PDI
-                    if (t != null)
+                    // 28.12.2026 typed search: the imported sales (121,928 rows) are only searched when the DMS sale bills gave
+                    // fewer than ChassisMatchLimit matches - for short text like "p6" the sale bills already fill the list
+                    var skipImported = t != null && data.Count >= ChassisMatchLimit;
+                    if (skipImported) dmsSalesQuery = dmsSalesQuery.Where(s => false);
+                    else if (t != null)
                     {
                         var dmsMatch = await dmsSalesQuery.Select(s => s.ChassisNo!).Distinct()
                             .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
@@ -881,6 +887,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         dmsSalesQuery = dmsSalesQuery.Where(s => dmsMatch.Contains(s.ChassisNo!));
                     }
 
+                    DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("imported-sales-match");
                     var dmsSalesRows = await (
                                         from s in dmsSalesQuery
                                         join v in _context.ChassisDetails
@@ -1003,6 +1010,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                         var chassisNos = data.Select(d => d.ChassisNumber).ToList();
 
+                    DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("imported-sales");
                     var serviceCounts = await (
                         from jh in _context.JobCardHeaders
                         join jc in _context.JobCardCustomers on jh.Id equals jc.JobCardHeaderId
@@ -1032,6 +1040,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }
                     }
 
+                    DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("service-counts");
                     var warranties = await _context.OemmodelWarranties
                     .GroupBy(x => x.OemmodelId)
                     .Select(g => g.OrderByDescending(x => x.EffectiveDate).FirstOrDefault())
