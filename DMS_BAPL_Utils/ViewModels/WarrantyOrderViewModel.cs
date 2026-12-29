@@ -110,6 +110,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? RecordType { get; set; }
         public string? JobCardNo { get; set; }
         public DateTime? JobCardDate { get; set; }
+        public DateTime? SaleDate { get; set; }
         public string? InvoiceNo { get; set; }
         public DateTime? InvoiceDate { get; set; }
         public string? ServiceHead { get; set; }

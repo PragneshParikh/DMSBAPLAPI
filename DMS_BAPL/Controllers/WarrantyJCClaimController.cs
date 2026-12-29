@@ -40,8 +40,6 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-
-
                 var result = await _WarrantyjobCardClaimRepo.InsertWarrantyJCClaim(warrantyJCClaimViewModel, userId);
                 if (result > 0)
                 {

@@ -438,7 +438,7 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public int RepairBillHeaderId { get; set; }
         public int RepairBillDetailsId { get; set; }
-        public int CustomerLedgerId { get; set; }
+        public int? CustomerLedgerId { get; set; }
         public int? MaterialId { get; set; }
         public int? PartItemId { get; set; }
         public int? LabourId { get; set; }

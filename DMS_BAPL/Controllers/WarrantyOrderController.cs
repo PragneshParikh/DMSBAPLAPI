@@ -413,7 +413,7 @@ namespace DMS_BAPL_Api.Controllers
                 }
                 
                 if (int.TryParse(
-                     payload.PoHeader.RefNo,
+                     payload.PoHeader.Ref_No,
                      NumberStyles.Integer,
                      CultureInfo.InvariantCulture,
                      out var finalUniqueId))
@@ -565,7 +565,7 @@ namespace DMS_BAPL_Api.Controllers
                 PoHeader = new ErpPoHeaderViewModel
                 {
                     SupplierCode = "",   // reverted - send blank
-                    RefNo = uniqueId.ToString(CultureInfo.InvariantCulture),
+                    Ref_No = uniqueId.ToString(CultureInfo.InvariantCulture),
                     Remark = Truncate("Warranty order for item", 100),
                     Amount = headerAmount.ToString("0.00", CultureInfo.InvariantCulture),
                    // UniqueId = uniqueId
@@ -667,7 +667,7 @@ namespace DMS_BAPL_Api.Controllers
                 // ERP says this UniqueId is already taken - mint a fresh one and retry.
                 var newUniqueId = await GetNextErpUniqueIdAsync();
                 //payload.PoHeader.UniqueId = newUniqueId;
-                payload.PoHeader.RefNo = newUniqueId.ToString(CultureInfo.InvariantCulture);
+                payload.PoHeader.Ref_No = newUniqueId.ToString(CultureInfo.InvariantCulture);
             }
 
             throw new InvalidOperationException(

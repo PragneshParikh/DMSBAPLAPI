@@ -255,6 +255,22 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
+                if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
+                {
+                    var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                    if (allowedDealerCodes.Count == 0)
+                        return Forbid();
+
+                    var requestedDealerCodes = GetUserInfoFromToken.SplitCodes(search.DealerCode);
+                    if (requestedDealerCodes.Any(code =>
+                            !allowedDealerCodes.Contains(code, StringComparer.OrdinalIgnoreCase)))
+                        return Forbid();
+
+                    search.DealerCode = requestedDealerCodes.Count == 0
+                        ? string.Join(",", allowedDealerCodes)
+                        : string.Join(",", requestedDealerCodes);
+                }
+
                 var jobCardList = await _jobCardRepo.GetJobCardListViewAsync(search);
                 //if (jobCardList == null || !jobCardList.Any())
                 //{
@@ -589,6 +605,22 @@ namespace DMS_BAPL_Api.Controllers
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
+
+                if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
+                {
+                    var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                    if (allowedDealerCodes.Count == 0)
+                        return Forbid();
+
+                    var requestedDealerCodes = GetUserInfoFromToken.SplitCodes(search.DealerCode);
+                    if (requestedDealerCodes.Any(code =>
+                            !allowedDealerCodes.Contains(code, StringComparer.OrdinalIgnoreCase)))
+                        return Forbid();
+
+                    search.DealerCode = requestedDealerCodes.Count == 0
+                        ? string.Join(",", allowedDealerCodes)
+                        : string.Join(",", requestedDealerCodes);
+                }
 
                 var jobCardList = await _jobCardRepo.GetJobCardListRepairBill(search);
 

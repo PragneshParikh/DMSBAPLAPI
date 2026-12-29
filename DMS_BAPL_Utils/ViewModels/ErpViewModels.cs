@@ -107,7 +107,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public string SupplierCode { get; set; } = "";
 
         [JsonPropertyName("Ref_No")]
-        public string RefNo { get; set; } = "";
+        public string Ref_No { get; set; } = "";
 
         [JsonPropertyName("Remark")]
         public string Remark { get; set; } = "";
@@ -185,4 +185,6 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public int OrderId { get; set; }
     }
+
+
 }

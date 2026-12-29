@@ -239,10 +239,8 @@ public sealed class SupportTicketService(
         if (isEmployee && !isAdmin && !isSupportAgent)
             throw new SupportTicketValidationException(
                 "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
-        if (!isAdmin && !isSupportAgent)
+        if (!isAdmin && !string.IsNullOrWhiteSpace(dealerCode))
         {
-            if (string.IsNullOrWhiteSpace(dealerCode))
-                throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
             var dealer = await repository.GetDealerAsync(dealerCode, cancellationToken)
                 ?? throw new KeyNotFoundException("The authenticated dealer was not found or is inactive.");
             dealerDto = new SupportTicketDealerDto(
@@ -260,6 +258,10 @@ public sealed class SupportTicketService(
                     location.Contpername1,
                     location.Contpermob1 ?? location.Mobileno))
                 .ToArray();
+        }
+        else if (!isAdmin && !isSupportAgent)
+        {
+            throw new SupportTicketValidationException("A dealer identity is not present in the authenticated token.");
         }
 
         var categories = (await repository.GetCategoriesAsync(true, cancellationToken))

@@ -1,5 +1,14 @@
-﻿using DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo;
+﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Utils.Helpers;
+using DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.EntityFrameworkCore;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.Configuration;
+using System.Net.Http;
+using System.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -15,12 +24,16 @@ namespace DMS_BAPL_Api.Controllers
     {
         private readonly IWarrantyInvoiceRepo _warrantyInvoiceRepo;
         private readonly ILogger<WarrantyInvoiceController> _logger;
+        private readonly BapldmsvadContext _context;
+        private readonly IConfiguration _configuration;
 
         public WarrantyInvoiceController(IWarrantyInvoiceRepo warrantyInvoiceRepo,
-            ILogger<WarrantyInvoiceController> logger)
+            ILogger<WarrantyInvoiceController> logger, BapldmsvadContext context, IConfiguration configuration)
         {
             _warrantyInvoiceRepo = warrantyInvoiceRepo;
             _logger = logger;
+            _context = context;
+            _configuration = configuration;
         }
 
         private string CurrentUserId => User?.Identity?.Name ?? "system";
@@ -320,13 +333,82 @@ namespace DMS_BAPL_Api.Controllers
                 return StatusCode(500, $"An error occurred while generating the Warranty Claim Tag PDF: {ex.Message}");
             }
         }
-    }
-}
+    
+
         // ===================================================================
         // ERP submission - one raw ErpWarrantyClaimLineViewModel object per
         // ===================================================================
 
-        /*[HttpPost("UATWarrantyData")]
+        //[HttpPost("UATWarrantyData")]
+        //[ProducesResponseType(typeof(List<string>), StatusCodes.Status200OK)]
+        //[ProducesResponseType(StatusCodes.Status400BadRequest)]
+        //[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        //[ProducesResponseType(StatusCodes.Status404NotFound)]
+        //[ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        //public async Task<IActionResult> SendToERP([FromBody] SendWarrantyInvoiceToErpRequest request)
+        //{
+        //    string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+        //    if (string.IsNullOrEmpty(userId))
+        //        return Unauthorized("User not authorized");
+
+        //    if (request == null || request.InvoiceId <= 0)
+        //        return BadRequest("A valid invoiceId is required.");
+
+        //    try
+        //    {
+        //        var (lines, header) = await BuildErpPayload(request.InvoiceId);
+        //        if (lines.Count == 0)
+        //            return BadRequest($"Warranty Invoice {request.InvoiceId} has no claim lines to send to ERP.");
+
+        //        var responses = new List<string>();
+
+        //        string? lastPoNo = null;
+        //        DateTime? lastPoDate = null;
+
+        //        foreach (var line in lines)
+        //        {
+        //            var (responseBody, parsed) = await PostToErpAsync(line);
+        //            responses.Add(responseBody);
+
+        //            if (parsed?.Succeed == true)
+        //            {
+        //                if (!string.IsNullOrWhiteSpace(parsed.PoNo))
+        //                    lastPoNo = parsed.PoNo;
+
+        //                if (!string.IsNullOrWhiteSpace(parsed.PoDate) &&
+        //                    DateTime.TryParse(parsed.PoDate, out var parsedDate))
+        //                    lastPoDate = parsedDate;
+        //            }
+        //        }
+
+
+        //        if (lastPoNo != null || lastPoDate != null)
+        //        {
+        //            header.ErpPoNumber = lastPoNo ?? header.ErpPoNumber;
+        //            header.ErpPoDate = lastPoDate ?? header.ErpPoDate;
+        //            header.ErpSubmittedDate = DateTime.Now;
+        //            await _context.SaveChangesAsync();
+        //        }
+
+        //        return Ok(new
+        //        {
+        //            invoiceLineResponses = responses
+        //        });
+        //    }
+        //    catch (InvalidOperationException ex)
+        //    {
+        //        return NotFound(ex.Message);
+        //    }
+        //    catch (Exception ex)
+        //    {
+        //        _logger.LogError(ex, "Error sending Warranty Invoice {InvoiceId} to ERP", request.InvoiceId);
+        //        return StatusCode(500, $"An error occurred while sending Warranty Invoice {request.InvoiceId} to ERP: {ex.Message}");
+        //    }
+        //}
+
+
+
+        [HttpPost("UATWarrantyData")]
         [ProducesResponseType(typeof(List<string>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -335,6 +417,7 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> SendToERP([FromBody] SendWarrantyInvoiceToErpRequest request)
         {
             string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+
             if (string.IsNullOrEmpty(userId))
                 return Unauthorized("User not authorized");
 
@@ -343,159 +426,596 @@ namespace DMS_BAPL_Api.Controllers
 
             try
             {
+                // STEP 1: Build ERP Payload
                 var (lines, header) = await BuildErpPayload(request.InvoiceId);
+
                 if (lines.Count == 0)
-                    return BadRequest($"Warranty Invoice {request.InvoiceId} has no claim lines to send to ERP.");
+                    return BadRequest(
+                        $"Warranty Invoice {request.InvoiceId} has no claim lines to send to ERP.");
 
                 var responses = new List<string>();
 
                 string? lastPoNo = null;
                 DateTime? lastPoDate = null;
 
+                bool anySucceeded = false;
+
+                // STEP 2: Send Data to ERP
                 foreach (var line in lines)
                 {
                     var (responseBody, parsed) = await PostToErpAsync(line);
+
                     responses.Add(responseBody);
+
+                    _logger.LogInformation(
+                        "ERP Response for InvoiceId {InvoiceId}: {Response}",
+                        request.InvoiceId,
+                        responseBody);
 
                     if (parsed?.Succeed == true)
                     {
+                        anySucceeded = true;
+
                         if (!string.IsNullOrWhiteSpace(parsed.PoNo))
                             lastPoNo = parsed.PoNo;
 
                         if (!string.IsNullOrWhiteSpace(parsed.PoDate) &&
                             DateTime.TryParse(parsed.PoDate, out var parsedDate))
+                        {
                             lastPoDate = parsedDate;
+                        }
                     }
                 }
 
+                // STEP 3: Get Linked Warranty Order IDs
+                var orderIds = await _context.WarrantyInvoiceDetails
+                    .Where(d => d.WarrantyInvoiceHeaderId == request.InvoiceId)
+                    .Select(d => d.WarrantyOrderHeaderId)
+                    .Distinct()
+                    .ToListAsync();
 
-                if (lastPoNo != null || lastPoDate != null)
+                // STEP 4: Get PO Details from WarrantyOrders
+                var orderPo = await _context.WarrantyOrders
+                    .Where(o =>
+                        orderIds.Contains(o.Id) &&
+                        o.ErpPoNumber != null &&
+                        o.ErpPoNumber != "")
+                    .OrderByDescending(o => o.ErpPoDate)
+                    .Select(o => new
+                    {
+                        o.ErpPoNumber,
+                        o.ErpPoDate
+                    })
+                    .FirstOrDefaultAsync();
+
+                // STEP 5: Update Warranty Invoice Header
+                // ERP Response gets first priority.
+                // If ERP response does not contain PO details,
+                // use existing PO details from WarrantyOrders.
+
+                header.ErpPoNumber =
+                    lastPoNo ??
+                    orderPo?.ErpPoNumber ??
+                    header.ErpPoNumber;
+
+                header.ErpPoDate =
+                    lastPoDate ??
+                    orderPo?.ErpPoDate ??
+                    header.ErpPoDate;
+
+                if (anySucceeded)
                 {
-                    header.ErpPoNumber = lastPoNo ?? header.ErpPoNumber;
-                    header.ErpPoDate = lastPoDate ?? header.ErpPoDate;
                     header.ErpSubmittedDate = DateTime.Now;
-                    await _context.SaveChangesAsync();
                 }
+
+                // STEP 6: Save WarrantyInvoices Table
+                await _context.SaveChangesAsync();
+
+                _logger.LogInformation(
+                    "Warranty Invoice Updated. InvoiceId: {InvoiceId}, ERP PO: {PoNo}, PO Date: {PoDate}",
+                    request.InvoiceId,
+                    header.ErpPoNumber,
+                    header.ErpPoDate);
 
                 return Ok(new
                 {
+                    message = "Warranty Invoice ERP submission completed.",
+                    invoiceId = request.InvoiceId,
+                    erpPoNumber = header.ErpPoNumber,
+                    erpPoDate = header.ErpPoDate,
                     invoiceLineResponses = responses
                 });
             }
             catch (InvalidOperationException ex)
             {
+                _logger.LogError(ex,
+                    "Warranty Invoice validation error: {InvoiceId}",
+                    request.InvoiceId);
+
                 return NotFound(ex.Message);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error sending Warranty Invoice {InvoiceId} to ERP", request.InvoiceId);
-                return StatusCode(500, $"An error occurred while sending Warranty Invoice {request.InvoiceId} to ERP: {ex.Message}");
+                _logger.LogError(ex,
+                    "Error sending Warranty Invoice {InvoiceId} to ERP",
+                    request.InvoiceId);
+
+                return StatusCode(
+                    500,
+                    $"An error occurred while sending Warranty Invoice {request.InvoiceId} to ERP: {ex.Message}");
             }
         }
+
+
+
+
+        //private async Task<(List<ErpWarrantyClaimLineViewModel> Lines, WarrantyInvoice Header)> BuildErpPayload(int invoiceId)
+        //{
+        //    var header = await _context.WarrantyInvoices.FirstOrDefaultAsync(x => x.Id == invoiceId)
+        //        ?? throw new InvalidOperationException($"Warranty Invoice with Id {invoiceId} not found.");
+
+        //    var dealer = !string.IsNullOrWhiteSpace(header.DealerCode)
+        //        ? await _context.DealerMasters.FirstOrDefaultAsync(d => d.Dealercode == header.DealerCode)
+        //        : null;
+        //    //string vendorPoNo = header.ErpPoNumber ?? "";
+        //    //string vendorPoDate = header.ErpPoDate?.ToString("dd-MM-yyyy") ?? "";
+
+        //    var orderIds = await _context.WarrantyInvoiceDetails
+        //        .Where(d => d.WarrantyInvoiceHeaderId == invoiceId)
+        //        .Select(d => d.WarrantyOrderHeaderId)
+        //        .ToListAsync();
+
+
+        //    var po = await _context.WarrantyOrders
+        //      .Where(o => orderIds.Contains(o.Id) && o.ErpPoNumber != null)
+        //      .Select(o => new { o.ErpPoNumber, o.ErpPoDate })
+        //      .FirstOrDefaultAsync();
+
+        //    string vendorPoNo = po?.ErpPoNumber ?? header.ErpPoNumber ?? "";
+        //    string vendorPoDate = (po?.ErpPoDate ?? header.ErpPoDate)?.ToString("dd-MM-yyyy") ?? "";
+
+
+
+        //    // Only "Part" lines - Labour is excluded from what's sent to the ERP.
+        //    var gridRows = await _context.WarrantyOrderGridDetails
+        //        .Where(g => orderIds.Contains(g.WarrantyOrderHeaderId) && g.ItemType == "Part")
+        //        .ToListAsync();
+
+        //    var lines = new List<ErpWarrantyClaimLineViewModel>();
+        //    int srNo = 1;
+
+        //    foreach (var g in gridRows)
+        //    {
+        //        var chassisDetail = !string.IsNullOrWhiteSpace(g.ChassisNo)
+        //            ? await _context.ChassisDetails.FirstOrDefaultAsync(c => c.ChassisNo == g.ChassisNo)
+        //            : null;
+
+        //        string? modelName = null;
+        //        if (!string.IsNullOrWhiteSpace(chassisDetail?.ItemCode))
+        //        {
+        //            var item = await _context.ItemMasters.FirstOrDefaultAsync(i => i.Itemcode == chassisDetail.ItemCode);
+        //            modelName = item?.Itemname ?? item?.Displayname;
+        //        }
+
+        //        var claimFfirId = await _context.WarrantyJcclaims
+        //            .Where(c => c.Id == g.WarrantyJcclaimId)
+        //            .Select(c => c.Ffirid)
+        //            .FirstOrDefaultAsync();
+
+        //        DateTime? failureDate = claimFfirId.HasValue
+        //            ? await _context.Ffirheaders.Where(f => f.Id == claimFfirId.Value).Select(f => f.FailureDate).FirstOrDefaultAsync()
+        //            : null;
+
+        //        var claimDetail = await _context.WarrantyJcclaimDetails
+        //            .Where(d => d.WarrantyJcclaimHeaderId == g.WarrantyJcclaimId && d.ItemType == g.ItemType)
+        //            .FirstOrDefaultAsync();
+
+        //        decimal totalTax = (g.CgstAmount ?? 0) + (g.SgstAmount ?? 0) + (g.IgstAmount ?? 0);
+        //        decimal qty = g.Quantity ?? 0;
+        //        decimal rate = qty > 0 ? Math.Round(((g.TotalAmount ?? 0) - totalTax) / qty, 2) : 0;
+
+        //        lines.Add(new ErpWarrantyClaimLineViewModel
+        //        {
+        //            SlNo = srNo++,
+        //            DealerName = dealer?.Compname ?? "",
+        //            DealerCode = header.DealerCode ?? "",
+        //            Location = g.LocationName ?? "",
+        //            LocationCity = "",
+        //            JobNo = Truncate(g.JobCardNo, 20),
+        //            JobDate = g.JobCardDate?.ToString("dd-MM-yyyy") ?? "",
+        //            ClaimNo = g.ClaimNo ?? "",
+        //            ClaimDate = g.ClaimDate?.ToString("dd-MM-yyyy") ?? "",
+        //            Kms = ((int?)g.Kms)?.ToString() ?? "",
+        //            VehicleSaleDate = chassisDetail?.SaleDate?.ToString("dd-MM-yyyy") ?? "",
+        //            PartFailureDate = failureDate?.ToString("dd-MM-yyyy") ?? "",
+        //            ServiceType = g.ServiceHead ?? "",
+        //            ChassisNo = g.ChassisNo ?? "",
+        //            ModelName = modelName ?? "",
+        //            Variants = "",
+        //            PartCode = g.PartCode ?? "",
+        //            PartName = g.PartName ?? "",
+        //            Qty = qty,
+        //            Rate = rate,
+        //            CgstPercent = (g.CgstPercent ?? 0).ToString("0.##"),
+        //            CgstAmount = g.CgstAmount ?? 0,
+        //            SgstPercent = (g.SgstPercent ?? 0).ToString("0.##"),
+        //            SgstAmount = g.SgstAmount ?? 0,
+        //            IgstPercent = (g.IgstPercent ?? 0).ToString("0.##"),
+        //            IgstAmount = g.IgstAmount ?? 0,
+        //            Amount = g.TotalAmount ?? 0,
+        //            DealerObservation = claimDetail?.DealerObservation ?? "",
+        //            Rca = claimDetail?.RootCauseAnalysis ?? "",
+        //            InvoiceRefNo = "",
+        //            InvoiceNo = g.InvoiceNo ?? "",
+        //            InvoiceDate = g.InvoiceDate?.ToString("dd-MM-yyyy") ?? "",
+        //            DocNo = $"{header.InvoicePrefix}{header.InvoiceNo}",
+        //            DocDate = header.InvoiceDate?.ToString("dd-MM-yyyy") ?? "",
+        //            VendorPoNo = vendorPoNo,
+        //            VendorPoDate = vendorPoDate,
+        //            PoNo = "",
+        //            PoDate = "",
+        //            Total = g.TotalAmount ?? 0,
+        //            UniqueId = await GetNextErpUniqueIdAsync(),
+        //        });
+        //    }
+
+        //    return (lines, header);
+        //}
 
 
 
         private async Task<(List<ErpWarrantyClaimLineViewModel> Lines, WarrantyInvoice Header)> BuildErpPayload(int invoiceId)
         {
-            var header = await _context.WarrantyInvoices.FirstOrDefaultAsync(x => x.Id == invoiceId)
-                ?? throw new InvalidOperationException($"Warranty Invoice with Id {invoiceId} not found.");
+            _logger.LogInformation(
+                "Starting BuildErpPayload for InvoiceId: {InvoiceId}",
+                invoiceId
+            );
 
+            // STEP 1: Get Invoice Header
+            var header = await _context.WarrantyInvoices
+                .FirstOrDefaultAsync(x => x.Id == invoiceId)
+                ?? throw new InvalidOperationException(
+                    $"Warranty Invoice with Id {invoiceId} not found."
+                );
+
+            _logger.LogInformation(
+                "Invoice Header Found. InvoiceNo: {InvoiceNo}, DealerCode: {DealerCode}",
+                header.InvoiceNo,
+                header.DealerCode
+            );
+
+            // STEP 2: Get Dealer Details
             var dealer = !string.IsNullOrWhiteSpace(header.DealerCode)
-                ? await _context.DealerMasters.FirstOrDefaultAsync(d => d.Dealercode == header.DealerCode)
+                ? await _context.DealerMasters
+                    .FirstOrDefaultAsync(d => d.Dealercode == header.DealerCode)
                 : null;
-            string vendorPoNo = header.ErpPoNumber ?? "";
-            string vendorPoDate = header.ErpPoDate?.ToString("dd-MM-yyyy") ?? "";
 
+            // STEP 3: Get Warranty Order IDs linked to Invoice
             var orderIds = await _context.WarrantyInvoiceDetails
                 .Where(d => d.WarrantyInvoiceHeaderId == invoiceId)
                 .Select(d => d.WarrantyOrderHeaderId)
+                .Distinct()
                 .ToListAsync();
 
-            // Only "Part" lines - Labour is excluded from what's sent to the ERP.
-            var gridRows = await _context.WarrantyOrderGridDetails
-                .Where(g => orderIds.Contains(g.WarrantyOrderHeaderId) && g.ItemType == "Part")
+            _logger.LogInformation(
+                "InvoiceId: {InvoiceId}, Linked OrderIds: {OrderIds}",
+                invoiceId,
+                string.Join(",", orderIds)
+            );
+
+            if (orderIds.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"No Warranty Orders linked to Invoice {invoiceId}."
+                );
+            }
+
+            // STEP 4: Get Vendor PO Details
+            //var po = await _context.WarrantyOrders
+            //    .Where(o =>
+            //        orderIds.Contains(o.Id) &&
+            //        o.ErpPoNumber != null &&
+            //        o.ErpPoNumber != "")
+            //    .Select(o => new
+            //    {
+            //        o.ErpPoNumber,
+            //        o.ErpPoDate
+            //    })
+            //    .FirstOrDefaultAsync();
+
+            //string vendorPoNo =
+            //    po?.ErpPoNumber ?? header.ErpPoNumber ?? "";
+
+            //string vendorPoDate =
+            //    (po?.ErpPoDate ?? header.ErpPoDate)?
+            //    .ToString("dd-MM-yyyy") ?? "";
+
+            //_logger.LogInformation(
+            //    "Vendor PO Number: {PoNo}, PO Date: {PoDate}",
+            //    vendorPoNo,
+            //    vendorPoDate
+            //);
+
+
+            // STEP 4: Get Vendor PO Details from Warranty Order
+
+            var po = await _context.WarrantyOrders
+                .Where(o =>
+                    orderIds.Contains(o.Id) &&
+                    !string.IsNullOrWhiteSpace(o.ErpPoNumber))
+                .OrderByDescending(o => o.ErpSubmittedDate)
+                .Select(o => new
+                {
+                    o.ErpPoNumber,
+                    o.ErpPoDate,
+                    o.ErpSubmittedDate,
+                    o.ErpUniqueId
+                })
+                .FirstOrDefaultAsync();
+
+            _logger.LogInformation(
+                "PO Details Found: PO Number: {PoNo}, PO Date: {PoDate}",
+                po?.ErpPoNumber,
+                po?.ErpPoDate
+            );
+
+            // Get PO details
+            string vendorPoNo =
+                po?.ErpPoNumber ?? header.ErpPoNumber ?? "";
+
+            DateTime? vendorPoDate =
+                po?.ErpPoDate ?? header.ErpPoDate;
+
+            // IMPORTANT:
+            // Copy Warranty Order PO details into Warranty Invoice Header
+            if (po != null)
+            {
+                header.ErpPoNumber = po.ErpPoNumber;
+                header.ErpPoDate = po.ErpPoDate;
+
+                _logger.LogInformation(
+                    "Updating Warranty Invoice Header. InvoiceId: {InvoiceId}, PO Number: {PoNo}, PO Date: {PoDate}",
+                    invoiceId,
+                    header.ErpPoNumber,
+                    header.ErpPoDate
+                );
+
+                await _context.SaveChangesAsync();
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "No ERP PO Number found for linked Warranty Orders. InvoiceId: {InvoiceId}",
+                    invoiceId
+                );
+            }
+
+            _logger.LogInformation(
+                "Final Vendor PO Number: {PoNo}, PO Date: {PoDate}",
+                vendorPoNo,
+                vendorPoDate
+                    ?.ToString("dd-MM-yyyy") ?? ""
+            );
+
+
+            // STEP 5: Get ALL Warranty Order Grid Rows
+            // First get all rows. Then identify Part rows.
+            // This helps identify ItemType mismatch.
+
+            var allGridRows = await _context.WarrantyOrderGridDetails
+                .Where(g => orderIds.Contains(g.WarrantyOrderHeaderId))
                 .ToListAsync();
 
+            _logger.LogInformation(
+                "Total Warranty Order Grid Rows: {Count}",
+                allGridRows.Count
+            );
+
+            if (allGridRows.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"No Grid Details found for OrderIds: {string.Join(",", orderIds)}"
+                );
+            }
+
+            // STEP 6: Log Actual ItemType Values
+            foreach (var row in allGridRows)
+            {
+                _logger.LogInformation(
+                    "OrderId: {OrderId}, ItemType: {ItemType}, PartCode: {PartCode}",
+                    row.WarrantyOrderHeaderId,
+                    row.ItemType,
+                    row.PartCode
+                );
+            }
+
+            // STEP 7: Filter Part Rows Only
+            var gridRows = allGridRows
+                .Where(g =>
+                    !string.IsNullOrWhiteSpace(g.ItemType) &&
+                    g.ItemType.Trim().Equals(
+                        "Part",
+                        StringComparison.OrdinalIgnoreCase
+                    ))
+                .ToList();
+
+            _logger.LogInformation(
+                "Total Part Rows for ERP: {Count}",
+                gridRows.Count
+            );
+
+            if (gridRows.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "No Part rows found in Warranty Order Grid Details. " +
+                    "Please verify ItemType values."
+                );
+            }
+
+            // STEP 8: Prepare ERP Lines
             var lines = new List<ErpWarrantyClaimLineViewModel>();
+
             int srNo = 1;
 
             foreach (var g in gridRows)
             {
+                _logger.LogInformation(
+                    "Processing ERP Line. SrNo: {SrNo}, OrderId: {OrderId}, PartCode: {PartCode}",
+                    srNo,
+                    g.WarrantyOrderHeaderId,
+                    g.PartCode
+                );
+
+                // Get Chassis Details
                 var chassisDetail = !string.IsNullOrWhiteSpace(g.ChassisNo)
-                    ? await _context.ChassisDetails.FirstOrDefaultAsync(c => c.ChassisNo == g.ChassisNo)
+                    ? await _context.ChassisDetails
+                        .FirstOrDefaultAsync(c => c.ChassisNo == g.ChassisNo)
                     : null;
 
+                // Get Model Name
                 string? modelName = null;
+
                 if (!string.IsNullOrWhiteSpace(chassisDetail?.ItemCode))
                 {
-                    var item = await _context.ItemMasters.FirstOrDefaultAsync(i => i.Itemcode == chassisDetail.ItemCode);
+                    var item = await _context.ItemMasters
+                        .FirstOrDefaultAsync(
+                            i => i.Itemcode == chassisDetail.ItemCode
+                        );
+
                     modelName = item?.Itemname ?? item?.Displayname;
                 }
 
+                // Get FFIR ID
                 var claimFfirId = await _context.WarrantyJcclaims
                     .Where(c => c.Id == g.WarrantyJcclaimId)
                     .Select(c => c.Ffirid)
                     .FirstOrDefaultAsync();
 
+                // Get Part Failure Date
                 DateTime? failureDate = claimFfirId.HasValue
-                    ? await _context.Ffirheaders.Where(f => f.Id == claimFfirId.Value).Select(f => f.FailureDate).FirstOrDefaultAsync()
+                    ? await _context.Ffirheaders
+                        .Where(f => f.Id == claimFfirId.Value)
+                        .Select(f => f.FailureDate)
+                        .FirstOrDefaultAsync()
                     : null;
 
+                // Get Claim Details
                 var claimDetail = await _context.WarrantyJcclaimDetails
-                    .Where(d => d.WarrantyJcclaimHeaderId == g.WarrantyJcclaimId && d.ItemType == g.ItemType)
+                    .Where(d =>
+                        d.WarrantyJcclaimHeaderId == g.WarrantyJcclaimId &&
+                        d.ItemType == g.ItemType
+                    )
                     .FirstOrDefaultAsync();
 
-                decimal totalTax = (g.CgstAmount ?? 0) + (g.SgstAmount ?? 0) + (g.IgstAmount ?? 0);
-                decimal qty = g.Quantity ?? 0;
-                decimal rate = qty > 0 ? Math.Round(((g.TotalAmount ?? 0) - totalTax) / qty, 2) : 0;
+                // Calculate Tax and Amount
+                decimal totalTax =
+                    (g.CgstAmount ?? 0) +
+                    (g.SgstAmount ?? 0) +
+                    (g.IgstAmount ?? 0);
 
-                lines.Add(new ErpWarrantyClaimLineViewModel
+                decimal qty = g.Quantity ?? 0;
+
+                decimal rate = qty > 0
+                    ? Math.Round(
+                        ((g.TotalAmount ?? 0) - totalTax) / qty,
+                        2
+                    )
+                    : 0;
+
+                // STEP 9: Create ERP Payload Line
+                var line = new ErpWarrantyClaimLineViewModel
                 {
                     SlNo = srNo++,
+
                     DealerName = dealer?.Compname ?? "",
                     DealerCode = header.DealerCode ?? "",
+
                     Location = g.LocationName ?? "",
                     LocationCity = "",
+
                     JobNo = Truncate(g.JobCardNo, 20),
                     JobDate = g.JobCardDate?.ToString("dd-MM-yyyy") ?? "",
+
                     ClaimNo = g.ClaimNo ?? "",
                     ClaimDate = g.ClaimDate?.ToString("dd-MM-yyyy") ?? "",
+
                     Kms = ((int?)g.Kms)?.ToString() ?? "",
-                    VehicleSaleDate = chassisDetail?.SaleDate?.ToString("dd-MM-yyyy") ?? "",
-                    PartFailureDate = failureDate?.ToString("dd-MM-yyyy") ?? "",
+
+                    VehicleSaleDate =
+                        chassisDetail?.SaleDate?.ToString("dd-MM-yyyy") ?? "",
+
+                    PartFailureDate =
+                        failureDate?.ToString("dd-MM-yyyy") ?? "",
+
                     ServiceType = g.ServiceHead ?? "",
+
                     ChassisNo = g.ChassisNo ?? "",
                     ModelName = modelName ?? "",
                     Variants = "",
+
                     PartCode = g.PartCode ?? "",
                     PartName = g.PartName ?? "",
+
                     Qty = qty,
                     Rate = rate,
+
                     CgstPercent = (g.CgstPercent ?? 0).ToString("0.##"),
                     CgstAmount = g.CgstAmount ?? 0,
+
                     SgstPercent = (g.SgstPercent ?? 0).ToString("0.##"),
                     SgstAmount = g.SgstAmount ?? 0,
+
                     IgstPercent = (g.IgstPercent ?? 0).ToString("0.##"),
                     IgstAmount = g.IgstAmount ?? 0,
+
                     Amount = g.TotalAmount ?? 0,
-                    DealerObservation = claimDetail?.DealerObservation ?? "",
+
+                    DealerObservation =
+                        claimDetail?.DealerObservation ?? "",
+
                     Rca = claimDetail?.RootCauseAnalysis ?? "",
+
                     InvoiceRefNo = "",
                     InvoiceNo = g.InvoiceNo ?? "",
                     InvoiceDate = g.InvoiceDate?.ToString("dd-MM-yyyy") ?? "",
+
                     DocNo = $"{header.InvoicePrefix}{header.InvoiceNo}",
-                    DocDate = header.InvoiceDate?.ToString("dd-MM-yyyy") ?? "",
+
+                    DocDate =
+                        header.InvoiceDate?.ToString("dd-MM-yyyy") ?? "",
+
                     VendorPoNo = vendorPoNo,
-                    VendorPoDate = vendorPoDate,
+                    // VendorPoDate = vendorPoDate,
+                    VendorPoDate = vendorPoDate?.ToString("dd-MM-yyyy") ?? "",
+
                     PoNo = "",
                     PoDate = "",
+
                     Total = g.TotalAmount ?? 0,
-                    UniqueId = await GetNextErpUniqueIdAsync(),
-                });
+
+                    UniqueId = await GetNextErpUniqueIdAsync()
+                };
+
+                lines.Add(line);
+
+                _logger.LogInformation(
+                    "ERP Line Created. SrNo: {SrNo}, PartCode: {PartCode}, UniqueId: {UniqueId}",
+                    line.SlNo,
+                    line.PartCode,
+                    line.UniqueId
+                );
             }
+
+            // STEP 10: Final ERP Payload Validation
+            _logger.LogInformation(
+                "ERP Payload Completed. InvoiceId: {InvoiceId}, Total Lines: {Count}",
+                invoiceId,
+                lines.Count
+            );
 
             return (lines, header);
         }
+
 
         private static string Truncate(string? value, int maxLen) =>
             string.IsNullOrEmpty(value) || value.Length <= maxLen ? value ?? "" : value[..maxLen];
@@ -593,4 +1113,4 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
     }
-}*/
+}

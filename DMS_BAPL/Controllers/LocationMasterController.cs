@@ -96,7 +96,9 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var result = await _locationMasterService.GetLocationByDealerCode(dealerCode);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var result = await _locationMasterService.GetLocationByDealerCode(scopedDealerCode ?? dealerCode);
+                result = ScopeLocations(result);
                 return Ok(result);
             }
             catch (Exception ex)
@@ -114,7 +116,9 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var data = await _locationMasterService.GetLocationByDealerCode(dealerCode);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var data = await _locationMasterService.GetLocationByDealerCode(scopedDealerCode ?? dealerCode);
+                data = ScopeLocations(data);
                 return Ok(data);
             }
             catch (Exception ex)
@@ -138,6 +142,12 @@ namespace DMS_BAPL_Api.Controllers
 
                 var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
                 var data = await _locationMasterService.GetLocationDropdownByDealerCode(scopedDealerCode);
+                var locationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                if (!string.IsNullOrWhiteSpace(locationCode))
+                {
+                    data = data.Where(x =>
+                        string.Equals(x.Loccode?.Trim(), locationCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                }
                 return Ok(data);
             }
             catch (Exception ex)
@@ -154,7 +164,14 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var data = await _locationMasterService.GetLocationNameTypewiseListAsync(dealerCode);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var data = await _locationMasterService.GetLocationNameTypewiseListAsync(scopedDealerCode);
+                var locationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                if (!string.IsNullOrWhiteSpace(locationCode))
+                {
+                    data = data.Where(x =>
+                        string.Equals(x.locCode?.Trim(), locationCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                }
                 return Ok(data);
             }
             catch (Exception ex)
@@ -181,7 +198,9 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var locations = await _locationMasterService.GetLocationByDealerByAreaId(dealerCode, areaId);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var locations = (await _locationMasterService.GetLocationByDealerByAreaId(scopedDealerCode, areaId)).ToList();
+                locations = ScopeLocations(locations);
 
                 return Ok(locations);
             }
@@ -281,7 +300,8 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var locations = await _locationMasterService.GetDealerPrimaryLocationByAreaId(areaId, locCode, dealerCode);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var locations = await _locationMasterService.GetDealerPrimaryLocationByAreaId(areaId, locCode, scopedDealerCode);
 
                 return Ok(locations);
             }
@@ -295,7 +315,14 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
-                var data = await _locationMasterService.GetAllLocationByDealerCode(dealerCode);
+                var scopedDealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                var data = await _locationMasterService.GetAllLocationByDealerCode(scopedDealerCode ?? dealerCode);
+                var locationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                if (!string.IsNullOrWhiteSpace(locationCode))
+                {
+                    data = data.Where(x =>
+                        string.Equals(x.Loccode?.Trim(), locationCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                }
                 return Ok(data);
             }
             catch (Exception ex)
@@ -304,8 +331,16 @@ namespace DMS_BAPL_Api.Controllers
                 throw;
             }
         }
+        private List<LocationNameViewModel> ScopeLocations(IEnumerable<LocationNameViewModel> locations)
+        {
+            var locationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+            var result = locations.ToList();
+            if (string.IsNullOrWhiteSpace(locationCode))
+                return result;
 
-
+            return result.Where(x =>
+                string.Equals(x.Loccode?.Trim(), locationCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        }
 
     }
 }

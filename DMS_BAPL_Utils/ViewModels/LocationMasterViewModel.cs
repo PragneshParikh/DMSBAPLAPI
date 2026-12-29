@@ -76,6 +76,7 @@ namespace DMS_BAPL_Utils.ViewModels
 
         public string locCode { get; set; }
         public int locareadidNo { get; set; }
+        public string? dealerCode { get; set; }
     }
 
     /// <summary>

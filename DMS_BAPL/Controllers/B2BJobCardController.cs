@@ -17,6 +17,7 @@ namespace DMS_BAPL_Api.Controllers
     ///
     ///   GET  api/b2b-jobcard/ping                                   JobCardScanner connectivity check
     ///   GET  api/b2b-jobcard/dealers                                (Admin / SuperAdmin) JobCardScanner dealers linked to DMS
+    ///   POST api/b2b-jobcard/dealers/ensure-mapped?dealerCode=     link the caller's (or admin-selected) DMS dealer
     ///   GET  api/b2b-jobcard/masters?dealerCode=                    Service Menu rows + complaints + dealer workshops
     ///   GET  api/b2b-jobcard/job-types
     ///   GET  api/b2b-jobcard/service-heads?jobTypeId=
@@ -91,6 +92,10 @@ namespace DMS_BAPL_Api.Controllers
         [HttpGet("dealers")]
         public Task<IActionResult> Dealers(CancellationToken ct) =>
             Run(async c => c.IsAdmin ? Ok(await _service.GetDealersAsync(ct)) : StatusCode(403, new { success = false, message = "Admin only." }), "Dealer list");
+
+        [HttpPost("dealers/ensure-mapped")]
+        public Task<IActionResult> EnsureDealerMapped([FromQuery] string? dealerCode, CancellationToken ct) =>
+            Run(async c => Ok(await _service.EnsureDealerMappedAsync(c, dealerCode, ct)), "Dealer mapping");
 
         [HttpGet("masters")]
         public Task<IActionResult> Masters([FromQuery] string? dealerCode, CancellationToken ct) =>

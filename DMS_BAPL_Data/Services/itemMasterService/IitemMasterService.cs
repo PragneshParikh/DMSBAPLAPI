@@ -20,7 +20,7 @@ namespace DMS_BAPL_Data.Services.itemMasterService
         Task<IEnumerable<ItemMaster>> GetItemByItemType(int itemType);
         Task<object> UpdateByItemCode(string userId, insertItemMasterViewModel insertItemMasterViewModel, bool canEditRestrictedFields, bool isDealer);
         Task<IEnumerable<ItemMaster>> GetItemsByOEMModel(int id);
-        Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(int? groupId, string? dealerCode);
+        Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(int? groupId, string? dealerCode, string? dealerLocation);
         Task<List<ItemPartsByLocationViewModel>> GetItemsByLocation(string dealerLocation, string customerLocation);
         Task<List<ItemMasterViewModel>> GetItemModelist();
         Task<ItemImportResultViewModel> ImportItemExcelAsync(IFormFile file, string userId, bool canEditRestrictedFields, bool isDealer, string? dealerCode = null);
