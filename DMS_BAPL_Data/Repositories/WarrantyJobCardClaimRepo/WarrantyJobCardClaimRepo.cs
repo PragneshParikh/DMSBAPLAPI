@@ -1084,8 +1084,42 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                 modelCode = item?.Itemcode ?? "";
             }
 
-            string sellingDealerName = claim.DealerCode ?? "";
-            string sellingDealerCode = claim.DealerCode ?? "";
+            // ---- Job Card customer fallback (ledger / ChassisDetails ) ----
+            var jcHeaderId = claim.JobCardHeader?.Id;
+            var jcCust = jcHeaderId.HasValue
+                ? await _context.JobCardCustomers.AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.JobCardHeaderId == jcHeaderId.Value)
+                : null;
+
+            if (jcCust != null)
+            {
+                if (string.IsNullOrWhiteSpace(customerNameAddress))
+                {
+                    customerNameAddress = string.Join(", ", new[]
+                    {
+                  $"{jcCust.CustomerName}",
+                  $"{jcCust.Address1}",
+                  $"{jcCust.Address2}",
+                  $"{jcCust.City}",
+                  $"{jcCust.State}",
+                  $"{jcCust.Pin}",
+                  $"{jcCust.CustomerMobile}"
+              }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                }
+
+                if (string.IsNullOrWhiteSpace(vehicleRegNo)) vehicleRegNo = $"{jcCust.RegisterNo}";
+                if (string.IsNullOrWhiteSpace(modelName)) modelName = $"{jcCust.ModelName}";
+                if (string.IsNullOrWhiteSpace(dateOfSale)) dateOfSale = string.Format("{0:dd-MM-yyyy}", jcCust.SaleDate);
+                if (string.IsNullOrWhiteSpace(motorNo)) motorNo = $"{jcCust.MotorNo}";
+                if (string.IsNullOrWhiteSpace(batteryNo)) batteryNo = $"{jcCust.BatteryNo}";
+            }
+
+            // string sellingDealerName = claim.DealerCode ?? "";
+            string sellingDealerName = await _context.DealerMasters.AsNoTracking()
+             .Where(d => d.Dealercode == claim.DealerCode)
+             .Select(d => d.Compname)
+             .FirstOrDefaultAsync() ?? claim.DealerCode ?? "";
+             string sellingDealerCode = claim.DealerCode ?? "";
 
             var termsAndConditions = await _context.TermandConditionMasters
                 .Where(x => x.ConditionModule == 5)
@@ -1441,6 +1475,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                             Bordered(table.Cell()).Text("Voice of Customers : ");
                             Bordered(table.Cell()).Text("ANALYSIS\nENGR.").FontSize(6).Bold();
                         });
+
 
                         col.Item().PaddingTop(6).Column(c =>
                         {
