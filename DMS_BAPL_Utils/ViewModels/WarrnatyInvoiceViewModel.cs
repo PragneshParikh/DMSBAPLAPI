@@ -8,7 +8,7 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public int Id { get; set; }
 
-        [Required(ErrorMessage = "Dealer code is required.")]
+      //  [Required(ErrorMessage = "Dealer code is required.")]
         public string? DealerCode { get; set; }
 
         [Required(ErrorMessage = "Date From is required.")]
