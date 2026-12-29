@@ -326,13 +326,51 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // ChassisMatchLimit, chassis starting with the text first) and only those go through the heavy query.
                 const int ChassisMatchLimit = 60;
 
+                // 29.12.2026 the chassis box also finds a vehicle by its Reg No (spaces / dashes ignored: "MH12AB1234" finds
+                // "MH 12 AB 1234"): chassis numbers whose registration (job cards, service history, chassis master) matches
+                var regKey = t == null ? null : t.Replace(" ", "").Replace("-", "");
+                var regChassis = new List<string>();
+                // 29.12.2026 from 2 characters ("RJ" lists vehicles registered in Rajasthan); up to 3 characters the Reg No must
+                // START with the text, from 4 it may contain it (reg nos starting with it are listed first)
+                if (regKey != null && regKey.Length >= 2)
+                {
+                    var starts = regKey.Length < 4;
+                    var fromJobCards = await _context.JobCardCustomers.AsNoTracking()
+                        .Where(c => c.ChassisNo != null && c.RegisterNo != null)
+                        .Select(c => new { Chassis = c.ChassisNo!, Reg = c.RegisterNo!.Replace(" ", "").Replace("-", "") })
+                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
+                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
+                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
+                    var fromSales = await _context.VehicleSaleBillDetails.AsNoTracking()
+                        .Where(d => d.ChassisNo != null && d.RegNo != null)
+                        .Select(d => new { Chassis = d.ChassisNo!, Reg = d.RegNo!.Replace(" ", "").Replace("-", "") })
+                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
+                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
+                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
+                    var fromHistory = await _context.JobCardServiceHistories.AsNoTracking()
+                        .Where(x => x.ChassisNo != null && x.RegNo != null)
+                        .Select(x => new { Chassis = x.ChassisNo!, Reg = x.RegNo!.Replace(" ", "").Replace("-", "") })
+                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
+                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
+                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
+                    var fromMaster = await _context.ChassisDetails.AsNoTracking()
+                        .Where(v => v.ChassisNo != null && v.RegNo != null)
+                        .Select(v => new { Chassis = v.ChassisNo, Reg = v.RegNo!.Replace(" ", "").Replace("-", "") })
+                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
+                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
+                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
+                    regChassis = fromJobCards.Concat(fromSales).Concat(fromHistory).Concat(fromMaster)
+                        .Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct().Take(ChassisMatchLimit * 2).ToList();
+                }
+                DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("reg-match");
+
                 if (jobTypeId == 1)
                 {
                     // ===================== PDI =====================
                     List<string>? pdiMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
                         .Where(v => v.SaleDate == null
                                  && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
-                                 && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t))))
+                                 && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)) || regChassis.Contains(v.ChassisNo)))
                         .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
                         .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                     var data = await (
@@ -602,7 +640,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 where h.IsDeleted != true
                                    && (isSuperAdmin || (h.DealerCode != null && h.DealerCode.Trim().ToUpper() == normalizedDealerCode))
                                    && d.ChassisNo != null
-                                   && (d.ChassisNo.Contains(t) || (d.RegNo != null && d.RegNo.Contains(t)))
+                                   && (d.ChassisNo.Contains(t) || (d.RegNo != null && d.RegNo.Contains(t)) || regChassis.Contains(d.ChassisNo))
                                 select d.ChassisNo!)
                             .Distinct()
                             .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
@@ -717,7 +755,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         var statesList = await _context.States.AsNoTracking().ToListAsync();
 
                         List<string>? historyMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
-                            .Where(v => v.ChassisNo != null && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t))))
+                            .Where(v => v.ChassisNo != null && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)) || regChassis.Contains(v.ChassisNo)))
                             .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
                             .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                         var serviceHistoryQuery =
@@ -800,7 +838,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
-                    if (t != null) dmsSalesQuery = dmsSalesQuery.Where(s => s.ChassisNo!.Contains(t));
+                    if (t != null) dmsSalesQuery = dmsSalesQuery.Where(s => s.ChassisNo!.Contains(t) || regChassis.Contains(s.ChassisNo!));
 
                         if (!isSuperAdmin)
                         {
@@ -1562,28 +1600,6 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                    : "Open",                          // Condition 2
                         },
 
-                        JobCardBattery = _context.JobCardBatteryDetails
-                            .Where(b => b.JobCardHeaderId == x.jh.Id)
-                            .Select(b => new JobCardBatteryVM
-                            {
-                                JobCardHeaderId = b.JobCardHeaderId,
-                                BatteryMake = b.BatteryMake,
-                                BatterySerialNo = b.BatterySerialNo,
-                                BatteryOcv = b.BatteryOcv,
-                                BatteryCcv = b.BatteryCcv,
-                                BatteryDischarge = b.BatteryDischarge,
-                                BatteryCapacityAh = b.BatteryCapacityAh,
-                                BatteryVoltage = b.BatteryVoltage,
-                                MotorDrawing = b.MotorDrawing,
-                                ChargerMake = b.ChargerMake,
-                                ChargerNo = b.ChargerNo,
-                                ConverterNo = b.ConverterNo,
-                                ControllerNo = b.ControllerNo,
-                                BatteryChemical = b.BatteryChemical,
-                                BatteryCapacity = b.BatteryCapacity
-                            })
-                            .FirstOrDefault(),
-
                         JobCardCustomer = x.c == null ? null : new JobCardCustomerVM
                         {
                             Id = x.c.Id,
@@ -1612,37 +1628,6 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             Remarks = x.c.Remarks
                         },
 
-                        JobCardComplaint = _context.JobCardComplaints
-                            .Where(cc => cc.JobCardHeaderId == x.jh.Id)
-                            .Select(cc => new JobCardComplaintVM
-                            {
-                                Id = cc.Id,
-                                JobCardHeaderId = cc.JobCardHeaderId,
-                                Complaint = cc.Complaint,
-                                ComplaintCode = cc.ComplaintCode,
-                                CustomerVoice = cc.CustomerVoice
-                            })
-                            .ToList(),
-
-                        PdiChecklistChassiWise = _context.PdichecklistChassisWises
-                            .Where(pdi => pdi.JobCardMasterId == x.jh.Id)
-                            .Select(x => new PdiChecklistChassiWiseVM
-                            {
-                                Id = x.Id,
-                                PdichecklistMasterId = x.PdichecklistMasterId,
-                                JobCardMasterId = x.JobCardMasterId,
-                                IsStatus = x.IsStatus,
-                                Remarks = x.Remarks,
-                                CreatedBy = x.CreatedBy,
-                                CreatedDate = x.CreatedDate
-                            })
-                            .ToList(),
-
-                        Complaint = _context.JobCardComplaints
-                            .Where(cc => cc.JobCardHeaderId == x.jh.Id)
-                            .Select(cc => cc.Complaint)
-                            .FirstOrDefault(),
-
                     })
                     .Where(x => x.JobCardHeader.IsDelete != true)
                     .ToListAsync();
@@ -1663,6 +1648,78 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         .First())
                     .OrderByDescending(x => x.JobCardHeader.CreatedDate)
                     .ToList();
+
+                // 29.12.2026 speed: battery / complaints / PDI checklist were sub-queries inside the main projection, so SQL
+                // returned (rows x complaints x PDI lines) and the list took minutes. They are now read once for the listed
+                // job cards and attached here - same fields as before (the edit form still gets them from the list row).
+                var ids = jobCardsResult.Select(x => x.JobCardHeader.Id).ToList();
+                if (ids.Count > 0)
+                {
+                    var batteries = (await _context.JobCardBatteryDetails.AsNoTracking()
+                            .Where(b => ids.Contains(b.JobCardHeaderId))
+                            .Select(b => new JobCardBatteryVM
+                            {
+                                JobCardHeaderId = b.JobCardHeaderId,
+                                BatteryMake = b.BatteryMake,
+                                BatterySerialNo = b.BatterySerialNo,
+                                BatteryOcv = b.BatteryOcv,
+                                BatteryCcv = b.BatteryCcv,
+                                BatteryDischarge = b.BatteryDischarge,
+                                BatteryCapacityAh = b.BatteryCapacityAh,
+                                BatteryVoltage = b.BatteryVoltage,
+                                MotorDrawing = b.MotorDrawing,
+                                ChargerMake = b.ChargerMake,
+                                ChargerNo = b.ChargerNo,
+                                ConverterNo = b.ConverterNo,
+                                ControllerNo = b.ControllerNo,
+                                BatteryChemical = b.BatteryChemical,
+                                BatteryCapacity = b.BatteryCapacity
+                            })
+                            .ToListAsync())
+                        .GroupBy(b => b.JobCardHeaderId)
+                        .ToDictionary(g => g.Key, g => g.First());
+
+                    var complaints = (await _context.JobCardComplaints.AsNoTracking()
+                            .Where(cc => ids.Contains(cc.JobCardHeaderId))
+                            .OrderBy(cc => cc.Id)
+                            .Select(cc => new JobCardComplaintVM
+                            {
+                                Id = cc.Id,
+                                JobCardHeaderId = cc.JobCardHeaderId,
+                                Complaint = cc.Complaint,
+                                ComplaintCode = cc.ComplaintCode,
+                                CustomerVoice = cc.CustomerVoice
+                            })
+                            .ToListAsync())
+                        .GroupBy(cc => cc.JobCardHeaderId)
+                        .ToDictionary(g => g.Key, g => g.ToList());
+
+                    var pdi = (await _context.PdichecklistChassisWises.AsNoTracking()
+                            .Where(p => p.JobCardMasterId != null && ids.Contains(p.JobCardMasterId.Value))
+                            .Select(p => new PdiChecklistChassiWiseVM
+                            {
+                                Id = p.Id,
+                                PdichecklistMasterId = p.PdichecklistMasterId,
+                                JobCardMasterId = p.JobCardMasterId,
+                                IsStatus = p.IsStatus,
+                                Remarks = p.Remarks,
+                                CreatedBy = p.CreatedBy,
+                                CreatedDate = p.CreatedDate
+                            })
+                            .ToListAsync())
+                        .GroupBy(p => p.JobCardMasterId!.Value)
+                        .ToDictionary(g => g.Key, g => g.ToList());
+
+                    foreach (var row in jobCardsResult)
+                    {
+                        var id = row.JobCardHeader.Id;
+                        row.JobCardBattery = batteries.GetValueOrDefault(id);
+                        var list = complaints.GetValueOrDefault(id) ?? new List<JobCardComplaintVM>();
+                        row.JobCardComplaint = list;
+                        row.Complaint = list.FirstOrDefault()?.Complaint;
+                        row.PdiChecklistChassiWise = pdi.GetValueOrDefault(id) ?? new List<PdiChecklistChassiWiseVM>();
+                    }
+                }
 
                 return jobCardsResult;
             }
@@ -2351,6 +2408,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                 if (customer != null)
                 {
+                    // 29.12.2026 customer changed on an existing job card (Party / Job ledger): keep the new ledger too
+                    if (updateJobCardDetails.JobCardCustomer.CustomerLedgerId > 0)
+                        customer.CustomerLedgerId = updateJobCardDetails.JobCardCustomer.CustomerLedgerId;
                     customer.CustomerName = updateJobCardDetails.JobCardCustomer.CustomerName;
                     customer.CustomerMobile = updateJobCardDetails.JobCardCustomer.CustomerMobile;
                     customer.CustomerAltMobile = updateJobCardDetails.JobCardCustomer.CustomerAltMobile;
