@@ -334,33 +334,39 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // START with the text, from 4 it may contain it (reg nos starting with it are listed first)
                 if (regKey != null && regKey.Length >= 2)
                 {
+                    // plain queries per table (no projected / conditional expressions) so SQL Server always gets a simple
+                    // LIKE 'TN%' (or '%TN05%' from 4 characters) on REPLACE(REPLACE(reg,' ',''),'-','')
                     var starts = regKey.Length < 4;
-                    var fromJobCards = await _context.JobCardCustomers.AsNoTracking()
-                        .Where(c => c.ChassisNo != null && c.RegisterNo != null)
-                        .Select(c => new { Chassis = c.ChassisNo!, Reg = c.RegisterNo!.Replace(" ", "").Replace("-", "") })
-                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
-                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
-                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
-                    var fromSales = await _context.VehicleSaleBillDetails.AsNoTracking()
-                        .Where(d => d.ChassisNo != null && d.RegNo != null)
-                        .Select(d => new { Chassis = d.ChassisNo!, Reg = d.RegNo!.Replace(" ", "").Replace("-", "") })
-                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
-                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
-                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
-                    var fromHistory = await _context.JobCardServiceHistories.AsNoTracking()
-                        .Where(x => x.ChassisNo != null && x.RegNo != null)
-                        .Select(x => new { Chassis = x.ChassisNo!, Reg = x.RegNo!.Replace(" ", "").Replace("-", "") })
-                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
-                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
-                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
-                    var fromMaster = await _context.ChassisDetails.AsNoTracking()
-                        .Where(v => v.ChassisNo != null && v.RegNo != null)
-                        .Select(v => new { Chassis = v.ChassisNo, Reg = v.RegNo!.Replace(" ", "").Replace("-", "") })
-                        .Where(x => starts ? x.Reg.StartsWith(regKey) : x.Reg.Contains(regKey))
-                        .OrderBy(x => x.Reg.StartsWith(regKey) ? 0 : 1).ThenBy(x => x.Reg)
-                        .Select(x => x.Chassis).Take(ChassisMatchLimit).ToListAsync();
-                    regChassis = fromJobCards.Concat(fromSales).Concat(fromHistory).Concat(fromMaster)
-                        .Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct().Take(ChassisMatchLimit * 2).ToList();
+                    var found = new List<string>();
+                    try
+                    {
+                        var jc = _context.JobCardCustomers.AsNoTracking().Where(c => c.ChassisNo != null && c.RegisterNo != null);
+                        jc = starts ? jc.Where(c => c.RegisterNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                                    : jc.Where(c => c.RegisterNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
+                        found.AddRange(await jc.Select(c => c.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
+
+                        var sb = _context.VehicleSaleBillDetails.AsNoTracking().Where(d => d.ChassisNo != null && d.RegNo != null);
+                        sb = starts ? sb.Where(d => d.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                                    : sb.Where(d => d.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
+                        found.AddRange(await sb.Select(d => d.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
+
+                        var sh = _context.JobCardServiceHistories.AsNoTracking().Where(x => x.ChassisNo != null && x.RegNo != null);
+                        sh = starts ? sh.Where(x => x.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                                    : sh.Where(x => x.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
+                        found.AddRange(await sh.Select(x => x.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
+
+                        var cd = _context.ChassisDetails.AsNoTracking().Where(v => v.ChassisNo != null && v.RegNo != null);
+                        cd = starts ? cd.Where(v => v.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                                    : cd.Where(v => v.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
+                        found.AddRange(await cd.Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync());
+                    }
+                    catch (Exception regEx)
+                    {
+                        // never let the Reg No look-up empty the whole chassis search
+                        Console.WriteLine($"Chassis search - Reg No look-up failed: {regEx.Message} | {regEx.InnerException?.Message}");
+                    }
+                    regChassis = found.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct()
+                        .Take(ChassisMatchLimit * 2).ToList();
                 }
                 DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("reg-match");
 
@@ -1112,7 +1118,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             }
             catch (Exception ex)
             {
-                Console.WriteLine(ex.Message);
+                // 29.12.2026 full error in the API console / log (it used to show only "No chassis found" on screen)
+                Console.WriteLine($"GetAllInspectedLotChassisAsync error (term '{term}', job type {jobTypeId}): {ex.Message} | {ex.InnerException?.Message}");
                 return new List<LotInspectionChassisVM>();
             }
         }
