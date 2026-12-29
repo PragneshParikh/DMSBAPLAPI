@@ -139,6 +139,9 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                if (!IsValidGeneratedSequenceLength(numberSequenceViewModel.SequenceCode))
+                    return BadRequest("Generated number sequence cannot exceed 16 characters.");
+
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
 
                 if (string.IsNullOrEmpty(userId))
@@ -163,6 +166,9 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                if (!IsValidGeneratedSequenceLength(numberSequenceViewModel.SequenceCode))
+                    return BadRequest("Generated number sequence cannot exceed 16 characters.");
+
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
 
                 if (string.IsNullOrEmpty(userId))
@@ -288,6 +294,9 @@ namespace DMS_BAPL_Api.Controllers
         {
             try
             {
+                if (!IsValidGeneratedSequenceLength(numberSequenceViewModel.SequenceCode))
+                    return BadRequest("Generated number sequence cannot exceed 16 characters.");
+
                 string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
                 if (string.IsNullOrEmpty(userId)) return Unauthorized("User not authorized");
 
@@ -403,6 +412,23 @@ namespace DMS_BAPL_Api.Controllers
                 _logger.LogError($"Error while updating the next number by billing type: {ex.Message}");
                 throw;
             }
+        }
+
+        private static bool IsValidGeneratedSequenceLength(string? sequenceCode)
+        {
+            if (string.IsNullOrWhiteSpace(sequenceCode))
+                return false;
+
+            string formattedSequence = sequenceCode
+                .Replace("DealerCode", "001");
+
+            int digitCount = formattedSequence.Count(character => character == '#');
+            if (digitCount > 0)
+                formattedSequence = formattedSequence.Replace(
+                    new string('#', digitCount),
+                    new string('0', digitCount));
+
+            return formattedSequence.Length <= 16;
         }
     }
 }
