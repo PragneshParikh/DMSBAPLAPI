@@ -38,6 +38,20 @@ namespace DMS_BAPL_Api.Controllers
 
         private string CurrentUserId => User?.Identity?.Name ?? "system";
 
+        private async Task<string?> ResolveDealerCodeAsync(WarrantyInvoiceViewModel model)
+        {
+            if (!string.IsNullOrWhiteSpace(model.DealerCode) && !model.DealerCode.Contains("@"))
+                return model.DealerCode;
+
+            var dealerCodes = await _context.WarrantyOrders
+                .Where(o => model.WarrantyOrderIds.Contains(o.Id))
+                .Select(o => o.DealerCode)
+                .Distinct()
+                .ToListAsync();
+
+            return dealerCodes.Count == 1 ? dealerCodes[0] : null;
+        }
+
         [HttpPost("InsertWarrantyInvoice")]
         [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -49,6 +63,11 @@ namespace DMS_BAPL_Api.Controllers
 
             if (model.WarrantyOrderIds == null || model.WarrantyOrderIds.Count == 0)
                 return BadRequest("At least one Warranty Order must be linked to this invoice.");
+
+            var resolvedDealerCode = await ResolveDealerCodeAsync(model);
+            if (string.IsNullOrWhiteSpace(resolvedDealerCode))
+                return BadRequest("Selected orders must belong to exactly one dealer.");
+            model.DealerCode = resolvedDealerCode;
 
             try
             {
@@ -83,6 +102,11 @@ namespace DMS_BAPL_Api.Controllers
 
             if (model.WarrantyOrderIds == null || model.WarrantyOrderIds.Count == 0)
                 return BadRequest("At least one Warranty Order must be linked to this invoice.");
+
+            var resolvedDealerCode = await ResolveDealerCodeAsync(model);
+            if (string.IsNullOrWhiteSpace(resolvedDealerCode))
+                return BadRequest("Selected orders must belong to exactly one dealer.");
+            model.DealerCode = resolvedDealerCode;
 
             try
             {
@@ -439,6 +463,7 @@ namespace DMS_BAPL_Api.Controllers
                 DateTime? lastPoDate = null;
 
                 bool anySucceeded = false;
+                var uniqueIds = new List<string>();
 
                 // STEP 2: Send Data to ERP
                 foreach (var line in lines)
@@ -455,6 +480,11 @@ namespace DMS_BAPL_Api.Controllers
                     if (parsed?.Succeed == true)
                     {
                         anySucceeded = true;
+
+                        var sentUniqueId = !string.IsNullOrWhiteSpace(parsed.UniqueId)
+                            ? parsed.UniqueId
+                            : line.UniqueId.ToString();
+                        uniqueIds.Add(sentUniqueId);
 
                         if (!string.IsNullOrWhiteSpace(parsed.PoNo))
                             lastPoNo = parsed.PoNo;
@@ -506,6 +536,7 @@ namespace DMS_BAPL_Api.Controllers
                 if (anySucceeded)
                 {
                     header.ErpSubmittedDate = DateTime.Now;
+                    header.ErpUniqueId = string.Join(",", uniqueIds.Distinct());
                 }
 
                 // STEP 6: Save WarrantyInvoices Table
