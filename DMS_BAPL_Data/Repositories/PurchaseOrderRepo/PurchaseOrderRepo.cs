@@ -885,7 +885,7 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                     // DMS's own PO number, sent as the reference the ERP correlates
                     // its newly issued PO No/Date back to.
                     // UNCONFIRMED - swap to po.Id.ToString() if the ERP expects that instead.
-                    RefNo = po.Ponumber ?? "",
+                    Ref_No = po.Ponumber ?? "",
                     Remark = po.Remarks ?? "",
                     Amount = (po.Amount ?? 0).ToString("0.00")
                 }
