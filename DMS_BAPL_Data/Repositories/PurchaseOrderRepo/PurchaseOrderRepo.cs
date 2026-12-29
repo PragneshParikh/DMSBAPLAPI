@@ -380,6 +380,11 @@ namespace DMS_BAPL_Data.Repositories.PurchaseOrderRepo
                 query = query.Where(x => x.CustomerCode == dealerCode);
             }
 
+            if (!string.IsNullOrWhiteSpace(purchaseOrderSearchViewModel.LocationCode))
+            {
+                query = query.Where(x => x.LocCode == purchaseOrderSearchViewModel.LocationCode);
+            }
+
             if (customerCodes != null)
             {
                 var allowedCodes = customerCodes

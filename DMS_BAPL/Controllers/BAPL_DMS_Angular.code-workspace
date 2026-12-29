@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": "../../../../../../BAPL_DMS_Angular"
+		},
+		{
+			"path": "../../../../BAPL_Sales_Management_Android"
+		},
+		{
+			"path": "../../../../../../Desktop/BAPL_DMS_Android"
+		},
+		{
+			"path": "../.."
+		}
+	],
+	"settings": {}
+}

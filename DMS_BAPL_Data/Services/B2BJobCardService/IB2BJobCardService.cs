@@ -34,6 +34,7 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
     public interface IB2BJobCardService
     {
         Task<List<B2BDealerDto>> GetDealersAsync(CancellationToken ct);
+        Task<List<B2BDealerMappingResultDto>> EnsureDealerMappedAsync(B2BCaller caller, string? dealerCode, CancellationToken ct);
         Task<B2BMastersDto> GetMastersAsync(B2BCaller caller, string? dealerCode, CancellationToken ct);
         Task<List<B2BIdNameDto>> GetJobTypesAsync(CancellationToken ct);
         Task<List<B2BIdNameDto>> GetServiceHeadsAsync(int jobTypeId, CancellationToken ct);

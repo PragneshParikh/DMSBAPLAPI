@@ -21,14 +21,27 @@ namespace DMS_BAPL_Api.Controllers
             _logger = logger;
         }
 
-        // CurrentUserId placeholder - matches the same placeholder pattern
-        // already used in WarrantyInvoiceController, since this app's real
-        // user-resolution mechanism wasn't available. Adjust to the app's
-        // actual approach.
-        private string CurrentUserId => User?.Identity?.Name ?? "system";
+        private string CurrentUserId =>
+            User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? User?.Identity?.Name ?? "system";
+
+        private (bool IsAllowed, string? DealerCodes, string? LocationCode) GetCallerScope()
+        {
+            if (GetUserInfoFromToken.GetUserGroup(HttpContext))
+                return (true, null, null);
+
+            var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+            if (allowedDealerCodes.Count == 0)
+                return (false, null, null);
+
+            return (
+                true,
+                string.Join(",", allowedDealerCodes),
+                GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext));
+        }
 
         [HttpPost("SearchUwLineItems")]
         [ProducesResponseType(typeof(UwLineItemSearchResultViewModel), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> SearchUwLineItems([FromBody] UwLineItemSearchViewModel filter)
         {
@@ -41,6 +54,7 @@ namespace DMS_BAPL_Api.Controllers
                         return Forbid();
 
                     filter.DealerCode = string.Join(",", allowedDealerCodes);
+                    filter.LocationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
                 }
 
                 var result = await _uwLineItemRepo.SearchUwLineItems(filter);
@@ -56,6 +70,7 @@ namespace DMS_BAPL_Api.Controllers
         [HttpPut("ApproveUwLineItem")]
         [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> ApproveUwLineItem([FromBody] UwLineItemActionViewModel model)
@@ -65,7 +80,12 @@ namespace DMS_BAPL_Api.Controllers
 
             try
             {
-                var (success, errorMessage) = await _uwLineItemRepo.ApproveUwLineItem(model, CurrentUserId);
+                var scope = GetCallerScope();
+                if (!scope.IsAllowed)
+                    return Forbid();
+
+                var (success, errorMessage) = await _uwLineItemRepo.ApproveUwLineItem(
+                    model, CurrentUserId, scope.DealerCodes, scope.LocationCode);
                 if (!success)
                     return NotFound(errorMessage);
 
@@ -81,6 +101,7 @@ namespace DMS_BAPL_Api.Controllers
         [HttpPut("RejectUwLineItem")]
         [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> RejectUwLineItem([FromBody] UwLineItemActionViewModel model)
@@ -90,7 +111,12 @@ namespace DMS_BAPL_Api.Controllers
 
             try
             {
-                var (success, errorMessage) = await _uwLineItemRepo.RejectUwLineItem(model, CurrentUserId);
+                var scope = GetCallerScope();
+                if (!scope.IsAllowed)
+                    return Forbid();
+
+                var (success, errorMessage) = await _uwLineItemRepo.RejectUwLineItem(
+                    model, CurrentUserId, scope.DealerCodes, scope.LocationCode);
                 if (!success)
                     return NotFound(errorMessage);
 
@@ -106,12 +132,16 @@ namespace DMS_BAPL_Api.Controllers
         [HttpDelete("DeleteUwLineItem/{id}")]
         [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> DeleteUwLineItem(int id)
         {
             if (id <= 0)
                 return BadRequest("Invalid line item Id.");
+
+            if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
+                return Forbid();
 
             try
             {

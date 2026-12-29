@@ -126,7 +126,8 @@ namespace DMS_BAPL_Data.Services.itemMasterService
             bool canEditRestrictedFields,
             bool isDealer) =>
             _itemMasterRepo.UpdateByItemCode(userId, insertItemMasterViewModel, canEditRestrictedFields, isDealer);
-        public Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(int? groupId, string? dealerCode) => _itemMasterRepo.GetItemsWithHSNTaxGroupId(groupId, dealerCode);
+        public Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(int? groupId, string? dealerCode, string? dealerLocation) =>
+            _itemMasterRepo.GetItemsWithHSNTaxGroupId(groupId, dealerCode, dealerLocation);
 
         public async Task<List<ItemPartsByLocationViewModel>> GetItemsByLocation(string dealerLocation, string customerLocation)
         {

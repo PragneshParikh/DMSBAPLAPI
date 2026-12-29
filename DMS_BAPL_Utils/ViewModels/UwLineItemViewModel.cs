@@ -81,6 +81,7 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public string? DealerCode { get; set; }
         public string? DealerName { get; set; }
+        public string? LocationCode { get; set; }
         public DateTime? DateFrom { get; set; }
         public DateTime? DateTo { get; set; }
         public int? ClaimNo { get; set; }

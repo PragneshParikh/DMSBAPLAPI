@@ -16,6 +16,9 @@ namespace DMS_BAPL_Data.JobCardScanner
         public string? City { get; set; }
     }
 
+    /// <summary>Result of linking one DMS dealer to its JobCardScanner dealer row.</summary>
+    public sealed record B2BDealerMappingResultDto(string DealerCode, string Action);
+
     /// <summary>One dbo.ServiceMenuMasters row: Job Type -> Service Head -> Priority cascade.</summary>
     public class B2BServiceMenuRowDto
     {
@@ -206,6 +209,7 @@ namespace DMS_BAPL_Data.JobCardScanner
         public string? StatusGroup { get; set; }
         /// <summary>24.12.2026 dashboard "Job Cards by Service Head": only this service head ("Not set" = empty)</summary>
         public string? ServiceHead { get; set; }
+        public bool ExcludeMaterialTransferred { get; set; }
         public int PageIndex { get; set; } = 1;
         public int PageSize { get; set; } = 10;
     }

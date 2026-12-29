@@ -212,6 +212,7 @@ namespace DMS_BAPL_Data.JobCardScanner
         public string? City { get; set; }
         public string? State { get; set; }
         public string? BaplDmsDealerCode { get; set; }
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     }
 
     public class JcsCustomer
