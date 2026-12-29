@@ -204,12 +204,6 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                 .OrderByDescending(x => x.CreatedDate)
                 .ToListAsync();
 
-            var claimIds = claims.Select(c => c.Id).ToList();
-            var approvedDetailIds = await _context.UwLineItems
-                .Where(u => claimIds.Contains(u.WarrantyJcclaimId) && u.Status == "Approved")
-                .Select(u => u.WarrantyJcclaimDetailId)
-                .ToListAsync();
-
             return claims.Select(c => new WarrantyJCClaimListViewModel
             {
                 Id = c.Id,
@@ -228,12 +222,11 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                     : "B2C",
 
                 TotalAmount = c.WarrantyJcclaimDetails != null
-                    ? c.WarrantyJcclaimDetails
-                        .Where(d => approvedDetailIds.Contains(d.Id))
-                        .Sum(d => d.TotalAmount ?? 0)
+                    ? c.WarrantyJcclaimDetails.Sum(d => d.TotalAmount ?? 0)
                     : 0
             }).ToList();
         }
+
         //public async Task<WarrantyJCClaimSearchResultViewModel> SearchWarrantyJCClaims(WarrantyJCClaimSearchViewModel filter)
         //{
         //    var query = _context.WarrantyJcclaims
@@ -332,12 +325,6 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                 .Take(filter.PageSize)
                 .ToListAsync();
 
-            var claimIds = claims.Select(c => c.Id).ToList();
-            var approvedDetailIds = await _context.UwLineItems
-                .Where(u => claimIds.Contains(u.WarrantyJcclaimId) && u.Status == "Approved")
-                .Select(u => u.WarrantyJcclaimDetailId)
-                .ToListAsync();
-
             var items = claims.Select(c => new WarrantyJCClaimListViewModel
             {
                 Id = c.Id,
@@ -352,9 +339,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyJobCardClaimRepo
                 RecordType = c.RepairBillHeader?.B2BJobCardId.HasValue == true ? "B2B" : "B2C",
 
                 TotalAmount = c.WarrantyJcclaimDetails != null
-                    ? c.WarrantyJcclaimDetails
-                        .Where(d => approvedDetailIds.Contains(d.Id))
-                        .Sum(d => d.TotalAmount ?? 0)
+                    ? c.WarrantyJcclaimDetails.Sum(d => d.TotalAmount ?? 0)
                     : 0
             }).ToList();
 

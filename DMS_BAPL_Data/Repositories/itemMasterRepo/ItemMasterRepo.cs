@@ -658,10 +658,31 @@ namespace DMS_BAPL_Data.Repositories.itemMasterRepo
             }
         }
 
-        public async Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(int? groupId, string? dealerCode)
+        public async Task<IEnumerable<object>> GetItemsWithHSNTaxGroupId(
+            int? groupId,
+            string? dealerCode,
+            string? dealerLocation)
         {
             try
             {
+                var inventoryQuery = _context.PartsInventories.AsQueryable();
+                if (!string.IsNullOrWhiteSpace(dealerCode) && !string.IsNullOrWhiteSpace(dealerLocation))
+                {
+                    inventoryQuery = inventoryQuery.Where(x =>
+                        x.VendorCode == dealerCode &&
+                        x.DealerLocation == dealerLocation &&
+                        x.Id == _context.PartsInventories
+                            .Where(current =>
+                                current.ItemCode == x.ItemCode &&
+                                current.VendorCode == dealerCode &&
+                                current.DealerLocation == dealerLocation)
+                            .Max(current => (int?)current.Id));
+                }
+                else
+                {
+                    inventoryQuery = inventoryQuery.Where(x => x.FinalStockFlag == "Y");
+                }
+
                 var result = await (
                     from IM in _context.ItemMasters
 
@@ -673,8 +694,7 @@ namespace DMS_BAPL_Data.Repositories.itemMasterRepo
                         // Part Purchase Order dropdown, with no error anywhere. Since
                         // GST no longer depends on the HSN tables at all (see below),
                         // there's nothing left needing that join.
-                    join PI in _context.PartsInventories
-                            .Where(x => x.FinalStockFlag == "Y")
+                    join PI in inventoryQuery
                         on IM.Itemcode equals PI.ItemCode into PIGroup
                     from PI in PIGroup.DefaultIfEmpty()
 

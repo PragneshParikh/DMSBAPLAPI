@@ -6,8 +6,8 @@ namespace DMS_BAPL_Data.Repositories.UwLineItemRepo
     {
         Task InsertUwLineItem(int warrantyJcclaimId, string? userId);
         Task<UwLineItemSearchResultViewModel> SearchUwLineItems(UwLineItemSearchViewModel filter);
-        Task<(bool Success, string? ErrorMessage)> ApproveUwLineItem(UwLineItemActionViewModel model, string? userId);
-        Task<(bool Success, string? ErrorMessage)> RejectUwLineItem(UwLineItemActionViewModel model, string? userId);
+        Task<(bool Success, string? ErrorMessage)> ApproveUwLineItem(UwLineItemActionViewModel model, string? userId, string? dealerCodes, string? locationCode);
+        Task<(bool Success, string? ErrorMessage)> RejectUwLineItem(UwLineItemActionViewModel model, string? userId, string? dealerCodes, string? locationCode);
         Task<(bool Success, string? ErrorMessage)> DeleteUwLineItem(int id);
     }
 }

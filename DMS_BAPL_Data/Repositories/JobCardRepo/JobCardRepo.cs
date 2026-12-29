@@ -1374,7 +1374,6 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         {
             try
             {
-                var allowedDealerCodes = new[] { "CUS0435", "CUS0487" };
                 var query =
                     from jh in _context.JobCardHeaders
 
@@ -1418,14 +1417,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     on jh.Id equals fr.JobCardHeaderId into ffirJoin
                     from fr in ffirJoin.DefaultIfEmpty()
 
-                        // 1. Only Job Cards created through this system ("Portal")
-                        // 2. Restrict strictly to BM Enterprise and Aashirwad Motors
-                        // 3. Workshop location only (LocAreaIdNo == 2) when location is mapped
+                    // Keep job cards from every creation source and dealer. Dealer access is
+                    // scoped by the controller; only mapped workshop locations are included.
 
                     where jh.IsDelete != true
-                       && jh.CreationSource == "Portal"
                        && jh.DealerCode != null
-                       && allowedDealerCodes.Contains(jh.DealerCode)
                        && (loc == null || loc.Locareaidno == 2)
 
                     select new
@@ -1443,14 +1439,13 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         fr
                     };
 
-                // Dealer Filter
-                //if (!string.IsNullOrWhiteSpace(search.DealerCode))
-                //{
-                //    query = query.Where(x => x.jh.DealerCode == search.DealerCode);
-                //}
-                if (!string.IsNullOrWhiteSpace(search.DealerCode))
+                var dealerCodes = (search.DealerCode ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (dealerCodes.Count > 0)
                 {
-                    query = query.Where(x => x.jh.DealerCode == search.DealerCode);
+                    query = query.Where(x => dealerCodes.Contains(x.jh.DealerCode));
                 }
 
                 // Date From
@@ -1597,7 +1592,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             RegisterNo = x.c.RegisterNo,
                             ChassisNo = x.c.ChassisNo,
                             ModelName = x.c.ModelName,
-                            Email = x.c.Email,
+                            Email = x.c.Email != null && x.c.Email != ""
+                                ? x.c.Email
+                                : x.lg != null ? x.lg.EMail : null,
                             Address1 = x.c.Address1,
                             Address2 = x.c.Address2,
                             City = x.c.City,
@@ -3837,11 +3834,13 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                   rbh.JobId == x.jh.Id &&
                   rbh.IsDelete != true));
 
-                // Dealer Filter
-                if (!string.IsNullOrWhiteSpace(search.DealerCode))
+                var dealerCodes = (search.DealerCode ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (dealerCodes.Count > 0)
                 {
-                    query = query.Where(x =>
-                        x.jh.DealerCode == search.DealerCode);
+                    query = query.Where(x => dealerCodes.Contains(x.jh.DealerCode));
                 }
 
                 // Date From

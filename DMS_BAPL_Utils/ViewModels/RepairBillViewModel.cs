@@ -307,6 +307,7 @@ namespace DMS_BAPL_Utils.ViewModels
             //job card info
 
             public string? InvoiceNo { get; set; }
+            public DateTime? InvoiceDate { get; set; }
             public string? ChassisNo { get; set; }
             public string? RegisterationNo { get; set; }
             public string? MotorNo { get; set; }

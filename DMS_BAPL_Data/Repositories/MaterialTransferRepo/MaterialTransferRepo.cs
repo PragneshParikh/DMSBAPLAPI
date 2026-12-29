@@ -263,48 +263,58 @@ namespace DMS_BAPL_Data.Repositories.MaterialTransferRepo
 
                     join IM in _context.ItemMasters
                         on MT.ItemId equals IM.Id
+                        into itemGroup
+                    from IM in itemGroup.DefaultIfEmpty()
 
                     join JCH in _context.JobCardHeaders
                         on MT.JobId equals (int?)JCH.Id
 
                     join DM in _context.DealerMasters
                         on JCH.DealerCode equals DM.Dealercode
+                        into dealerGroup
+                    from DM in dealerGroup.DefaultIfEmpty()
 
                     join JCC in _context.JobCardCustomers
                         on JCH.Id equals JCC.JobCardHeaderId
+                        into customerGroup
+                    from JCC in customerGroup.DefaultIfEmpty()
 
                     join LM in _context.LedgerMasters
-                        on JCC.CustomerLedgerId equals LM.Id
+                        on (JCC == null ? (int?)null : JCC.CustomerLedgerId) equals (int?)LM.Id
+                        into ledgerGroup
+                    from LM in ledgerGroup.DefaultIfEmpty()
 
                     join S in _context.States
-                        on DM.State equals S.StateName
+                        on (DM == null ? null : DM.State) equals S.StateName
+                        into stateGroup
+                    from S in stateGroup.DefaultIfEmpty()
 
                     where MT.JobId == jobId
                           && JCH.IsDelete != true
 
-                    let taxType = S.StateId == LM.State ? "S" : "O"
+                    let taxType = S != null && LM != null && S.StateId == LM.State ? "S" : "O"
 
                     let taxCode = _context.HsnwiseTaxCodes
                     .Where(x =>
-                    x.Hsncode == IM.Hsncode &&
+                    x.Hsncode == (IM != null ? IM.Hsncode : null) &&
                     x.StateFlag == taxType &&
                     DateOnly.FromDateTime(x.EffectiveDate) <= JCH.JobinDate)
                     .OrderByDescending(x => x.EffectiveDate)
                     .FirstOrDefault()
 
-                    let cgstRate = _context.AggregateTaxCodes
+                    let cgstRate = taxCode == null ? 0 : _context.AggregateTaxCodes
                         .Where(x =>
                             x.AtaxCode == taxCode.AtaxCode &&
                             x.TaxCode.StartsWith("CGST"))
                         .Sum(x => (decimal?)x.TaxRate) ?? 0
 
-                    let sgstRate = _context.AggregateTaxCodes
+                    let sgstRate = taxCode == null ? 0 : _context.AggregateTaxCodes
                         .Where(x =>
                             x.AtaxCode == taxCode.AtaxCode &&
                             x.TaxCode.StartsWith("SGST"))
                         .Sum(x => (decimal?)x.TaxRate) ?? 0
 
-                    let igstRate = _context.AggregateTaxCodes
+                    let igstRate = taxCode == null ? 0 : _context.AggregateTaxCodes
                         .Where(x =>
                             x.AtaxCode == taxCode.AtaxCode &&
                             x.TaxCode.StartsWith("IGST"))
@@ -333,16 +343,15 @@ namespace DMS_BAPL_Data.Repositories.MaterialTransferRepo
                         MT.UpdatedBy,
                         MT.UpdatedDate,
 
-                        IM.Itemname,
-                        IM.Itemcode,
-                        IM.Itemdesc,
-                        IM.Dlrprice,
-                        IM.Custprice,
-                        IM.Hsncode,
-                    
+                        Itemname = IM != null ? IM.Itemname : MT.ItemDesc,
+                        Itemcode = IM != null ? IM.Itemcode : MT.ItemCode,
+                        Itemdesc = IM != null ? IM.Itemdesc : MT.ItemDesc,
+                        Dlrprice = IM != null ? IM.Dlrprice : 0,
+                        Custprice = IM != null ? IM.Custprice : 0,
+                        Hsncode = IM != null ? IM.Hsncode : null,
 
                         TaxType = taxType,
-                        AtaxCode = taxCode.AtaxCode,
+                        AtaxCode = taxCode != null ? taxCode.AtaxCode : null,
 
                         //Amount = MT.ItemRate * MT.Quantity,
 
@@ -748,6 +757,10 @@ namespace DMS_BAPL_Data.Repositories.MaterialTransferRepo
                     ItemId = mt.ItemId,
                     ItemCode = im.Itemcode,
                     ItemDesc = im.Itemdesc,
+                    HsnCode = im.Hsncode,
+                    Cgst = im.Cgst,
+                    Sgst = im.Sgst,
+                    Igst = im.Igst,
                     Quantity = mt.Quantity,
                     ItemRate = mt.ItemRate,
                     Mrp = mt.Mrp,

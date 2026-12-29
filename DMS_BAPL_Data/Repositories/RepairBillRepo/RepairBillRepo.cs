@@ -6,6 +6,7 @@ using DMS_BAPL_Utils.ViewModels;
 using DocumentFormat.OpenXml.Office2016.Drawing.ChartDrawing;
 using Microsoft.EntityFrameworkCore;
 using System;
+using System.Data;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -41,6 +42,9 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                         
             try
             {
+                if (model.RepairBillheader.BillNo <= 0)
+                    throw new InvalidOperationException("A valid Repair Bill number is required before saving.");
+
                 var existingBill = await _context.RepairBillHeaders
                .Where(x => x.IsDelete != true
                         && (model.RepairBillheader.B2BJobCardId.HasValue
@@ -268,7 +272,13 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                         Prefix = x.RepairBill.Prefix,
                         BillNo = x.RepairBill.BillNo,
                         BillType = x.RepairBill.BillType,
-                        PartyName = x.ledger.LedgerName,
+                        PartyName = x.Customer != null
+                            && x.Customer.CustomerName != null
+                            && x.Customer.CustomerName != ""
+                                ? x.Customer.CustomerName
+                                : x.ledger != null
+                                    ? x.ledger.LedgerName
+                                    : null,
                         IsDelete = x.RepairBill.IsDelete,
 
                         ChassisNumber = x.Customer != null ? x.Customer.ChassisNo : null,
@@ -382,14 +392,14 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                            : rbh.CustomerLedgerId,
 
                        PartyName =
-                           jh != null && jh.Jobtype == 1
+                           jc != null && jc.CustomerName != null && jc.CustomerName != ""
                                ? jc.CustomerName
                                : rbh.CustomerLedger != null
                                    ? rbh.CustomerLedger.LedgerName
                                    : null,
 
                        MobileNumber =
-                          jh != null && jh.Jobtype == 1
+                          jc != null && jc.CustomerMobile != null && jc.CustomerMobile != ""
                               ? jc.CustomerMobile
                               : rbh.CustomerLedger != null
                                   ? rbh.CustomerLedger.MobileNumber
@@ -397,7 +407,7 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
 
                        PartyState = st != null
                            ? st.StateName
-                           : null,
+                           : jc != null ? jc.State : null,
 
                        JobId = rbh.JobId,
                        B2BJobCardId = rbh.B2BJobCardId,
@@ -438,12 +448,16 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                         Id = d.Id,
                         ItemType = d.ItemType,
                         MaterialId = d.MaterialId ?? 0,
-                        PartItemId = d.PartItemId ?? 0,
+                        PartItemId = d.PartItemId ?? (d.Material != null ? d.Material.ItemId : 0),
                         LabourId = d.LabourMasterId ?? 0,
                         PartWiseLabourId = d.PartWiseLabourId ?? 0,
                         DealerState = dealerState,
-                        PartCode = d.PartItem != null ? d.PartItem.Itemcode : "",
-                        PartDesc = d.PartItem != null ? d.PartItem.Itemdesc : "",
+                        PartCode = d.PartItem != null
+                            ? d.PartItem.Itemcode
+                            : d.Material != null ? d.Material.ItemCode : "",
+                        PartDesc = d.PartItem != null
+                            ? d.PartItem.Itemdesc
+                            : d.Material != null ? d.Material.ItemDesc : "",
                         Cgst = d.LabourMaster != null
                             ? d.LabourMaster.Cgst
                             : d.PartWiseLabour != null ? d.PartWiseLabour.Cgst : d.PartItem != null ? d.PartItem.Cgst : 0,
@@ -462,7 +476,9 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                         Qty = d.LabourQty ?? 0,
                         Rate = d.LabourRate ?? 0,
                         PartHsnCode = d.PartItem != null ? d.PartItem.Hsncode : "",
-                        PartMRP = d.PartItem != null ? d.PartItem.Custprice : 0,
+                        PartMRP = d.PartItem != null
+                            ? d.PartItem.Custprice
+                            : d.Material != null ? d.Material.Mrp ?? 0 : 0,
                         LabourHsnCode = d.LabourMaster != null
                             ? d.LabourMaster.Hsncode
                             : d.PartWiseLabour != null ? d.PartWiseLabour.Hsncode : "",
@@ -539,6 +555,8 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
 
             try
             {
+                await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
                 var header = await _context.RepairBillHeaders
                 .Include(x => x.RepairBillDetails)
                 .Include(x => x.Job) // 2026-09-07 fix: needed so header.Job.InvoiceNo below is
@@ -557,6 +575,12 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                         || model.RepairBillheader.B2BJobCardId.HasValue)
                     return false;
 
+                if (header.BillNo <= 0
+                    && string.Equals(model.RepairBillheader.RepairBillStatus, "Billed", StringComparison.OrdinalIgnoreCase))
+                {
+                    await AssignNextRepairBillNumberAsync(header, userId);
+                }
+
                 if (isB2BRepairBill)
                 {
                     header.JobId = null;
@@ -566,7 +590,9 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                 // Header Update
                 header.BillType = model.RepairBillheader.BillType;
                 header.CashAccount = model.RepairBillheader.CashAccount;
-                header.CustomerLedgerId = model.RepairBillheader.CustomerLedgerId;
+                header.CustomerLedgerId = model.RepairBillheader.CustomerLedgerId is > 0
+                    ? model.RepairBillheader.CustomerLedgerId
+                    : null;
                 header.InsuranceId = model.RepairBillheader.InsuranceId == 0 ? null : model.RepairBillheader.InsuranceId;
                 header.InsDecription = model.RepairBillheader.insDescription;
                 header.SurveyorName = model.RepairBillheader.SurveyorName;
@@ -581,6 +607,8 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                 header.AmountReceived = model.RepairBillheader.AmountRecived;
                 header.IsSavedInvoice = model.RepairBillheader.IsSavedInvoice;
                 header.RepairbillStatus = model.RepairBillheader.RepairBillStatus;
+                if (string.Equals(header.RepairbillStatus, "Billed", StringComparison.OrdinalIgnoreCase))
+                    header.IsSavedPerforma = false;
                 header.UpdatedBy = userId;
                 header.UpdatedDate = DateTime.Now;
 
@@ -723,6 +751,7 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                 {
                     await AutoCreateFreeServiceClaimAsync(header.JobId.Value, header.DealerCode, header.LocationCode, userId);
                 }
+                await transaction.CommitAsync();
                 return true;
 
 
@@ -732,6 +761,39 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                 throw;
             }
         }
+
+        private async Task AssignNextRepairBillNumberAsync(RepairBillHeader header, string userId)
+        {
+            var sequence = await _context.NumberSequences
+                .FirstOrDefaultAsync(x => x.DealerCode == header.DealerCode && x.SequenceName == "Repair_bill");
+
+            if (sequence == null)
+                throw new InvalidOperationException("Repair Bill numbering is not configured for this dealer.");
+
+            var maskLength = sequence.SequenceCode.Reverse().TakeWhile(c => c == '#').Count();
+            if (maskLength == 0 || sequence.Increment <= 0 || sequence.NextNo <= 0)
+                throw new InvalidOperationException("The Repair_bill sequence must have a trailing number mask and a positive next number and increment.");
+
+            var prefix = sequence.SequenceCode[..^maskLength];
+            var billNo = sequence.NextNo;
+
+            while (await _context.RepairBillHeaders.AnyAsync(x =>
+                x.Id != header.Id &&
+                x.DealerCode == header.DealerCode &&
+                x.Prefix == prefix &&
+                x.BillNo == billNo &&
+                x.IsDelete != true))
+            {
+                billNo = checked(billNo + sequence.Increment);
+            }
+
+            header.Prefix = prefix;
+            header.BillNo = billNo;
+            sequence.NextNo = checked(billNo + sequence.Increment);
+            sequence.UpdatedBy = userId;
+            sequence.UpdatedDate = DateTime.Now;
+        }
+
         //public async Task<int> DeleteRepairbill(int repairbillId, string role, string userId)
         //{
         //    if (!string.Equals(role, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
@@ -974,16 +1036,21 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                     InsCity = insCity != null ? insCity.CityName : "",
                     InsPinNo = ins != null ? ins.Pin : "",
 
-                    CustomerName = cust != null ? cust.LedgerName : "",
-                    CustomerPhoneNo = cust != null ? cust.MobileNumber : "",
-                    CustomerAddress = cust != null ? cust.Address : "",
+                    CustomerName = cust != null && cust.LedgerName != null ? cust.LedgerName : jc != null ? jc.CustomerName : "",
+                    CustomerPhoneNo = cust != null && cust.MobileNumber != null ? cust.MobileNumber : jc != null ? jc.CustomerMobile : "",
+                    CustomerAddress = cust != null && cust.Address != null
+                        ? cust.Address
+                        : jc != null ? (jc.Address1 ?? "") + " " + (jc.Address2 ?? "") : "",
                     CustomerGSTINNo = cust != null ? cust.Gstno : "",
-                    CustomerState = st != null ? st.StateName : "",
-                    CustomerCity = ct != null ? ct.CityName : "",
-                    CustomerPincode = cust != null ? cust.Pin : "",
+                    CustomerState = st != null ? st.StateName : jc != null ? jc.State : "",
+                    CustomerCity = ct != null ? ct.CityName : jc != null ? jc.City : "",
+                    CustomerPincode = cust != null && cust.Pin != null ? cust.Pin : jc != null ? jc.Pin : "",
 
                     TechnicianName = jh != null ? jh.Technician : "",
-                    InvoiceNo = jh != null ? jh.InvoiceNo : "",
+                    InvoiceNo = jh != null && jh.InvoiceNo != null
+                        ? jh.InvoiceNo
+                        : rbh.Prefix + rbh.BillNo.ToString(),
+                    InvoiceDate = rbh.CreatedDate,
                     ChassisNo = jc != null ? jc.ChassisNo : "",
                     RegisterationNo = jc != null ? jc.RegisterNo : "",
                     MotorNo = jc != null ? jc.MotorNo : "",
@@ -993,6 +1060,7 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                     JobInDate = jh != null ? jh.JobinDate : null,
                     JobTypeName = jobType != null ? jobType.JobTypeName : "",
                     JobSourceName = jobSource != null ? jobSource.JobSourceName : "",
+                    ODOReading = jh != null ? jh.Vehiclekms : null,
                     VehicleSaleDate = jc != null ? jc.SaleDate : null,
                     VehicleExpiryDate = jc != null ? jc.InsuranceExpDate : null
                 })
@@ -1015,15 +1083,15 @@ namespace DMS_BAPL_Data.Repositories.RepairBillRepo
                             MaterialId = d.MaterialId ?? 0,
                             LabourId = d.LabourMasterId ?? 0,
                             PartWiseLabourId = d.PartWiseLabourId ?? 0,
-                            PartItemId = d.PartItemId,
+                            PartItemId = d.PartItemId ?? (d.Material != null ? d.Material.ItemId : null),
 
                             PartCode = d.PartItem != null
                                 ? d.PartItem.Itemcode
-                                : "",
+                                : d.Material != null ? d.Material.ItemCode : "",
 
                             PartDesc = d.PartItem != null
                                 ? d.PartItem.Itemdesc
-                                : "",
+                                : d.Material != null ? d.Material.ItemDesc : "",
 
                             //Cgst = d.PartItem != null
                             //    ? d.PartItem.Cgst

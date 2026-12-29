@@ -91,6 +91,94 @@ namespace DMS_BAPL_Data.Services.B2BJobCardService
             return rows.Select(ToDto).ToList();
         }
 
+        public async Task<List<B2BDealerMappingResultDto>> EnsureDealerMappedAsync(
+            B2BCaller caller,
+            string? requestedDealerCode,
+            CancellationToken ct)
+        {
+            var dealerCodes = (caller.IsAdmin ? requestedDealerCode : caller.DealerCode ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (dealerCodes.Count == 0)
+                throw new B2BValidationException(caller.IsAdmin
+                    ? "Select the dealer to map."
+                    : "Your login has no dealer code.");
+
+            var results = new List<B2BDealerMappingResultDto>(dealerCodes.Count);
+            foreach (var dealerCode in dealerCodes)
+                results.Add(await EnsureDealerMappedAsync(dealerCode, ct));
+            return results;
+        }
+
+        private async Task<B2BDealerMappingResultDto> EnsureDealerMappedAsync(string dealerCode, CancellationToken ct)
+        {
+            var dmsDealer = await _dms.DealerMasters
+                .AsNoTracking()
+                .Where(dealer => dealer.Dealercode == dealerCode)
+                .Select(dealer => new
+                {
+                    dealer.Dealercode,
+                    dealer.Compname,
+                    dealer.City,
+                    dealer.State
+                })
+                .FirstOrDefaultAsync(ct);
+            if (dmsDealer == null)
+                throw new B2BValidationException($"Dealer {dealerCode} was not found in DMS Dealer Master.");
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var matches = await _db.Dealers
+                .Where(dealer =>
+                    dealer.BaplDmsDealerCode == dealerCode ||
+                    dealer.Code == dealerCode)
+                .ToListAsync(ct);
+            var dmsMatch = matches.FirstOrDefault(dealer =>
+                string.Equals(dealer.BaplDmsDealerCode, dealerCode, StringComparison.OrdinalIgnoreCase));
+            var codeMatch = matches.FirstOrDefault(dealer =>
+                string.Equals(dealer.Code, dealerCode, StringComparison.OrdinalIgnoreCase));
+
+            if (dmsMatch != null && codeMatch != null && dmsMatch.Id != codeMatch.Id)
+                throw new B2BValidationException(
+                    $"Dealer {dealerCode} matches multiple JobCardScanner dealer rows. Resolve the mapping before searching.");
+
+            var existing = dmsMatch ?? codeMatch;
+            if (existing != null)
+            {
+                if (!string.IsNullOrWhiteSpace(existing.BaplDmsDealerCode) &&
+                    !string.Equals(existing.BaplDmsDealerCode, dealerCode, StringComparison.OrdinalIgnoreCase))
+                    throw new B2BValidationException(
+                        $"JobCardScanner dealer {dealerCode} is already linked to DMS dealer {existing.BaplDmsDealerCode}.");
+
+                var action = string.IsNullOrWhiteSpace(existing.BaplDmsDealerCode)
+                    ? "linked"
+                    : "already-mapped";
+                if (action == "linked")
+                {
+                    existing.BaplDmsDealerCode = dealerCode;
+                    await _db.SaveChangesAsync(ct);
+                }
+
+                await transaction.CommitAsync(ct);
+                return new B2BDealerMappingResultDto(dealerCode, action);
+            }
+
+            _db.Dealers.Add(new JcsDealer
+            {
+                Id = Guid.NewGuid(),
+                Name = dmsDealer.Compname,
+                Code = dealerCode,
+                BaplDmsDealerCode = dealerCode,
+                City = dmsDealer.City,
+                State = dmsDealer.State,
+                CreatedAt = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            return new B2BDealerMappingResultDto(dealerCode, "created");
+        }
+
         // ===================================================================== masters
         private sealed class JobCategoryRow { public string MasterName { get; set; } = ""; public int MasterId { get; set; } public string? JobCategory { get; set; } }
         private sealed class PriorityRow { public int Id { get; set; } public string PriorityName { get; set; } = ""; public int SortOrder { get; set; } }
@@ -528,10 +616,42 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
                     ? q.Where(j => j.BaplServiceHeadName == null || j.BaplServiceHeadName.Trim() == "")
                     : q.Where(j => j.BaplServiceHeadName != null && j.BaplServiceHeadName.Trim() == sh);
             }
-            if (!caller.IsAdmin || !string.IsNullOrWhiteSpace(f.DealerCode))
+            var dealerCodes = (caller.IsAdmin ? f.DealerCode : caller.DealerCode ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (!caller.IsAdmin || dealerCodes.Count > 0)
             {
-                var dealer = await ResolveDealerAsync(caller, f.DealerCode, true, ct);
-                q = q.Where(j => j.DealerId == dealer!.Id);
+                if (dealerCodes.Count == 0)
+                    throw new B2BValidationException(caller.IsAdmin ? "Select the dealer." : "Your login has no dealer code.");
+
+                var dealers = new List<JcsDealer>();
+                foreach (var code in dealerCodes)
+                {
+                    var dealer = await FindDealerAsync(code, ct);
+                    if (dealer == null)
+                    {
+                        await EnsureDealerMappedAsync(code, ct);
+                        dealer = await FindDealerAsync(code, ct);
+                    }
+                    if (dealer == null)
+                        throw new B2BValidationException(
+                            $"Dealer {code} is not set up in JobCardScanner (dbo.Dealers.BaplDmsDealerCode). Ask the JobCardScanner admin to import this dealer.");
+                    dealers.Add(dealer);
+                }
+
+                var dealerIds = dealers.Select(d => d.Id).Distinct().ToList();
+                q = q.Where(j => dealerIds.Contains(j.DealerId));
+            }
+            if (f.ExcludeMaterialTransferred)
+            {
+                var transferredJobCardIds = await _dms.MaterialTransfers
+                    .AsNoTracking()
+                    .Where(transfer => !transfer.IsDelete && transfer.B2BJobCardId.HasValue)
+                    .Select(transfer => transfer.B2BJobCardId!.Value)
+                    .Distinct()
+                    .ToListAsync(ct);
+                q = q.Where(jobCard => !transferredJobCardIds.Contains(jobCard.Id));
             }
             // dates are IST calendar days; JobCards.CreatedAt is UTC
             if (f.FromDate.HasValue) { var from = f.FromDate.Value.Date - Ist; q = q.Where(j => j.CreatedAt >= from); }

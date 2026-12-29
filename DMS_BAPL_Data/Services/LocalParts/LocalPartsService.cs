@@ -20,7 +20,12 @@ public sealed class LocalPartsService : ILocalPartsService
         bool canAccessAllDealers,
         CancellationToken cancellationToken)
     {
-        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(dealerScope))
+        var dealerCodes = (dealerScope ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (!canAccessAllDealers && dealerCodes.Length == 0)
             throw new LocalPartsValidationException("Dealer code is required.");
 
         var query = _context.LocationMasters
@@ -28,7 +33,7 @@ public sealed class LocalPartsService : ILocalPartsService
             .Where(location => location.Active == "Y" && location.Locareaidno == 2);
 
         if (!canAccessAllDealers)
-            query = query.Where(location => location.Dealercode == dealerScope);
+            query = query.Where(location => dealerCodes.Contains(location.Dealercode));
 
         return await query
             .OrderBy(location => location.Locname)
