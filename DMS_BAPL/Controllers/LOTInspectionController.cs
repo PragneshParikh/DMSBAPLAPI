@@ -80,6 +80,7 @@ namespace DMS_BAPL_Api.Controllers
         //Summary: Update invoice details in LOT inspection header table based on invoice no
         [HttpPut]
         [Route("UpdateLotInspectedDetails")]
+        [DMS_BAPL_Api.Security.MenuAction(MenuPermission.Extra2)]   // 29.12.2026 "Save inspection (details page)" right of Lot Inspection
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]

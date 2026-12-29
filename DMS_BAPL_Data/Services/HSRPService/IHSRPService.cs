@@ -25,5 +25,6 @@ namespace DMS_BAPL_Data.Services.HSRPService
         Task<List<HSRPOrderAddEditViewModel>> GetPendingHSRPListAsync(string? dealerCode, DateTime? fromDate, DateTime? toDate);
         Task<byte[]> DownloadHSRPExcel(bool isSuperAdmin, string? dealerCode, DateTime? fromDate, DateTime? toDate);
         Task<HSRPFitmentResponse> ReceiveFitmentAsync(HSRPFitmentRequestData request);
+        Task<List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply>> ReceiveOrderPlacementAsync(List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementRequest> orders);
     }
 }

@@ -270,6 +270,28 @@ namespace DMS_BAPL_Api.Controllers
             }
         }
 
+        /// <summary>
+        /// 29.12.2026 Order Placement (HSRP) as per ERPConnect HSRP APIs section 5: Rosmerta sends orders in its own JSON
+        /// (DealerCode, vendorid, OrderNumber, HSRPOrderType, OrderDate, ChassisNumber, EngineNo, RegistrationNo, CustomerName,
+        /// VehicleClass, VehicleType, Fuel, RegDate, FrontPlate, RearPlate, TLP). Each order is checked, matched to our sale
+        /// bill by chassis and saved in HSRPOrder. Reply = one {"STATUS","MESSAGE"} per order, in the order received.
+        /// </summary>
+        [HttpPost("OrderPlacement")]
+        [AllowAnonymous]
+        public async Task<IActionResult> ReceiveOrderPlacement([FromBody] List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementRequest> orders)
+        {
+            try
+            {
+                if (orders == null || orders.Count == 0)
+                    return Ok(new[] { new DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply { Status = "0", Message = "The request body is required and cannot be empty." } });
+                return Ok(await _hsrpService.ReceiveOrderPlacementAsync(orders));
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new[] { new DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply { Status = "0", Message = ex.Message } });
+            }
+        }
+
         [HttpPost("fitment")]
         [AllowAnonymous]
         public async Task<IActionResult> ReceiveFitment([FromBody] HSRPFitmentRequestData request)

@@ -29,5 +29,7 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
         Task<List<HSRPExcelViewModel>> GetHSRPOrderForExcel(bool isSuperAdmin, string? dealerCode, DateTime? fromDate, DateTime? toDate);
         Task<List<Hsrporder>> UpdateInwardStatus(List<HSRPInwardUpdate> orders, string accessToken);
         Task<HSRPFitmentResponse> ReceiveFitmentAsync(HSRPFitmentRequestData request);
+        /// <summary>29.12.2026 Rosmerta Order Placement payload received (api/HSRP/OrderPlacement)</summary>
+        Task<List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply>> ReceiveOrderPlacementAsync(List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementRequest> orders);
     }
 }

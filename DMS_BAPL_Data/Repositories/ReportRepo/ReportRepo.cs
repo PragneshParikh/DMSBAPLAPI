@@ -4287,11 +4287,13 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
                     TotalTaxRate = (decimal?)g.Sum(x => x.TaxRate)
                 });
 
+            // 29.12.2026 Sale Qty = sales minus parts returned by a deleted / reduced Counter Bill (TI, Potype COUNTERBILL),
+            // so a deleted Counter Bill no longer shows as a sale
             var saleCounts = _context.PartsInventories
                 .Where(x =>
                 x.TransDate >= DateOnly.FromDateTime(fromDate) &&
                 x.TransDate <= DateOnly.FromDateTime(toDate) &&
-                x.TransType == "S")
+                (x.TransType == "S" || (x.TransType == "TI" && x.Potype == "COUNTERBILL")))
                 .GroupBy(x => new
                 {
                     x.VendorCode,
@@ -4303,7 +4305,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
                     VendorCode = g.Key.VendorCode,
                     DealerLocation = g.Key.DealerLocation,
                     ItemCode = g.Key.ItemCode,
-                    SaleQty = (int?)g.Sum(x => x.BatchTransQty)
+                    SaleQty = (int?)g.Sum(x => x.TransType == "S" ? x.BatchTransQty : -x.BatchTransQty)
                 });
 
             var partsInwardCounts = _context.PartsInwards
@@ -4384,6 +4386,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
                     D2DOutgoingQty = (int?)g.Sum(x => x.BatchTransQty)
                 });
 
+            // 29.12.2026 Counter Bill returns are taken off Sale Qty above, not added here as a purchase
             var reversedCounts = _context.PartsInventories
                 .Where(x =>
                     x.TransDate >= DateOnly.FromDateTime(fromDate) &&

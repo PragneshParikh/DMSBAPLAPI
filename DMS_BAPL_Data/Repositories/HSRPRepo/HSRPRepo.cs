@@ -101,68 +101,65 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
 
         public async Task<List<HSRPOrderAddEditViewModel>> GetPendingHSRPListAsync(string? dealerCode, DateTime? fromDate, DateTime? toDate)
         {
+            // 29.12.2026 search fixed / faster: dealer and dates are now filtered in SQL (before, every pending sale bill of
+            // all dealers was read and filtered in memory); the date is the invoice date, or the sale bill date when the
+            // bill has no invoice row (those bills used to drop out as soon as a date was given); the unused
+            // ChassisBatteryDetails join that repeated rows is removed; newest first.
             try
             {
-                var result = await (from vd in _context.VehicleSaleBillDetails
-                                    join vh in _context.VehicleSaleBillHeaders
-                                    on vd.VehicleSaleBillId equals vh.Id into PendingHsrpList
-                                    from vh in PendingHsrpList.DefaultIfEmpty()
-                                    join lm in _context.LedgerMasters
-                                    on vh.LedgerId equals lm.Id into CustomerDetails
-                                    from lm in CustomerDetails.DefaultIfEmpty()
-                                    join inv in _context.InvoiceHeaders
-                                    on vh.SaleBillNo equals inv.DocumentNo into InvoiceDetails
-                                    from inv in InvoiceDetails.DefaultIfEmpty()
-                                    join ho in _context.Hsrporders
-                                    on vd.Id equals ho.SaleBillDetailsId into HSRPDetails
-                                    from ho in HSRPDetails.DefaultIfEmpty()
-                                    join vbd in _context.ChassisBatteryDetails
-                                    on vd.ChassisNo equals vbd.ChassisNo into ChassisBatteryDetails
-                                    from vbd in ChassisBatteryDetails.DefaultIfEmpty()
-                                    where (vh.Status.ToLower() == "invoiced" && vd.Hsrpstatus == null && vh.IsD2d == false) && (ho == null || string.IsNullOrEmpty(ho.Hsrpstatus) || ho.Hsrpstatus.ToLower() == "failed"
-)
+                var dc = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
+                DateTime? from = fromDate?.Date;
+                DateTime? toEnd = toDate?.Date.AddDays(1);
 
-                                    select new HSRPOrderAddEditViewModel
-                                    {
-                                        ChassisNo = vd.ChassisNo,
-                                        RegNo = vd.RegNo,
-                                        RegDate = vd.InsStartDate,
-                                        ModelName = vd.ModelName,
-                                        Colour = vd.Colour,
-                                        CustomerName = vh.CustomerName,
-                                        CustomerMobile = lm.MobileNumber,
-                                        InvoiceNo = inv.DocumentNo,
-                                        InvoiceDate = inv.CreatedDate,
-                                        SaleBillNo = vh.SaleBillNo,
-                                        SaleBillDeailsId = vd.Id,
-                                        CustomerLedgerId = vh.LedgerId,
-                                        DealerCode = vh.DealerCode,
-                                        HsrpResponse = ho.Hsrpresponse,
-                                        HsrpStatus = ho.Hsrpstatus
+                var query = from vd in _context.VehicleSaleBillDetails
+                            join vh in _context.VehicleSaleBillHeaders on vd.VehicleSaleBillId equals vh.Id
+                            join lm in _context.LedgerMasters on vh.LedgerId equals lm.Id into CustomerDetails
+                            from lm in CustomerDetails.DefaultIfEmpty()
+                            join ho in _context.Hsrporders on vd.Id equals ho.SaleBillDetailsId into HSRPDetails
+                            from ho in HSRPDetails.DefaultIfEmpty()
+                            let inv = _context.InvoiceHeaders
+                                .Where(x => x.DocumentNo == vh.SaleBillNo)
+                                .OrderByDescending(x => x.Id)
+                                .Select(x => new { x.DocumentNo, x.CreatedDate })
+                                .FirstOrDefault()
+                            where vh.Status != null && vh.Status.ToLower() == "invoiced"
+                               && vd.Hsrpstatus == null
+                               && vh.IsD2d == false
+                               && (ho == null || ho.Hsrpstatus == null || ho.Hsrpstatus == "" || ho.Hsrpstatus.ToLower() == "failed")
+                               && (dc == null || vh.DealerCode == dc)
+                            select new
+                            {
+                                vd, vh, lm, ho, inv,
+                                DocDate = inv != null ? (DateTime?)inv.CreatedDate : (DateTime?)vh.SaleDate
+                            };
 
+                if (from.HasValue) query = query.Where(x => x.DocDate >= from.Value);
+                if (toEnd.HasValue) query = query.Where(x => x.DocDate < toEnd.Value);
 
-                                    }).ToListAsync();
+                var result = await query
+                    .OrderByDescending(x => x.DocDate)
+                    .Select(x => new HSRPOrderAddEditViewModel
+                    {
+                        ChassisNo = x.vd.ChassisNo,
+                        RegNo = x.vd.RegNo,
+                        RegDate = x.vd.InsStartDate,
+                        ModelName = x.vd.ModelName,
+                        Colour = x.vd.Colour,
+                        CustomerName = x.vh.CustomerName,
+                        CustomerMobile = x.lm != null ? x.lm.MobileNumber : null,
+                        InvoiceNo = x.inv != null ? x.inv.DocumentNo : x.vh.SaleBillNo,
+                        InvoiceDate = x.DocDate,
+                        SaleBillNo = x.vh.SaleBillNo,
+                        SaleBillDeailsId = x.vd.Id,
+                        CustomerLedgerId = x.vh.LedgerId,
+                        DealerCode = x.vh.DealerCode,
+                        HsrpResponse = x.ho != null ? x.ho.Hsrpresponse : null,
+                        HsrpStatus = x.ho != null ? x.ho.Hsrpstatus : null
+                    })
+                    .ToListAsync();
 
-                if (!string.IsNullOrWhiteSpace(dealerCode))
-                {
-                    result = result.Where(i => i.DealerCode == dealerCode).ToList();
-
-                }
-                if (fromDate.HasValue)
-                {
-                    result = result.Where(i => i.InvoiceDate >= fromDate.Value).ToList();
-                }
-                if (toDate.HasValue)
-                {
-                    var toDateEnd = toDate.Value.Date.AddDays(1).AddTicks(-1);
-
-                    result = result
-                        .Where(i => i.InvoiceDate != null && i.InvoiceDate <= toDateEnd)
-                        .ToList();
-                }
-
-                return result.OrderByDescending(i => i.OrderDate).ToList();
-
+                // one row per sale bill line (a line ordered and failed more than once has several HSRP rows)
+                return result.GroupBy(r => r.SaleBillDeailsId).Select(g => g.First()).ToList();
             }
             catch
             {
@@ -171,6 +168,97 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
         }
 
 
+
+        /// <summary>
+        /// 29.12.2026 Order Placement (HSRP) received from Rosmerta (api/HSRP/OrderPlacement, ERPConnect section 5 payload).
+        /// Per order: mandatory fields checked, chassis matched to an invoiced sale bill of that dealer, saved in HSRPOrder as
+        /// Success and the sale line marked done (it leaves the pending HSRP list). Same OrderNumber + chassis again = already
+        /// saved (STATUS 1, nothing changed). Nothing is sent onward.
+        /// </summary>
+        public async Task<List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply>> ReceiveOrderPlacementAsync(
+            List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementRequest> orders)
+        {
+            var replies = new List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply>();
+            DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply Fail(string m) => new() { Status = "0", Message = m };
+            static bool ZeroOne(string? v) => v != null && (v.Trim() == "0" || v.Trim() == "1");
+            static DateTime? ParseDate(string? v)
+            {
+                if (string.IsNullOrWhiteSpace(v)) return null;
+                var formats = new[] { "dd-MM-yyyy", "yyyy-MM-dd", "dd/MM/yyyy", "yyyy-MM-ddTHH:mm:ss" };
+                return DateTime.TryParseExact(v.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+            }
+
+            foreach (var o in orders)
+            {
+                if (o == null) { replies.Add(Fail("Order data is missing.")); continue; }
+                var dealer = o.DealerCode?.Trim();
+                var chassis = o.ChassisNo?.Trim();
+                var orderNo = o.OrderNo?.Trim();
+                var missing = new List<string>();
+                if (string.IsNullOrWhiteSpace(dealer)) missing.Add("DealerCode");
+                if (string.IsNullOrWhiteSpace(o.VendorId)) missing.Add("vendorid");
+                if (string.IsNullOrWhiteSpace(orderNo)) missing.Add("OrderNumber");
+                if (string.IsNullOrWhiteSpace(o.OrderType)) missing.Add("HSRPOrderType");
+                if (string.IsNullOrWhiteSpace(o.OrderDate)) missing.Add("OrderDate");
+                if (string.IsNullOrWhiteSpace(chassis)) missing.Add("ChassisNumber");
+                if (string.IsNullOrWhiteSpace(o.CustomerName)) missing.Add("CustomerName");
+                if (string.IsNullOrWhiteSpace(o.VehicleClass)) missing.Add("VehicleClass");
+                if (string.IsNullOrWhiteSpace(o.VehicleType)) missing.Add("VehicleType");
+                if (missing.Count > 0) { replies.Add(Fail($"Mandatory field(s) missing: {string.Join(", ", missing)}.")); continue; }
+
+                if (!string.Equals(o.OrderType!.Trim(), "New", StringComparison.OrdinalIgnoreCase)) { replies.Add(Fail("HSRPOrderType must be New.")); continue; }
+                if (!int.TryParse(orderNo, out _)) { replies.Add(Fail($"OrderNumber must be a number: {orderNo}.")); continue; }
+                var orderDate = ParseDate(o.OrderDate);
+                if (orderDate == null) { replies.Add(Fail($"Invalid OrderDate '{o.OrderDate}' (dd-MM-yyyy).")); continue; }
+                if (!string.IsNullOrWhiteSpace(o.RegDate) && ParseDate(o.RegDate) == null) { replies.Add(Fail($"Invalid RegDate '{o.RegDate}' (dd-MM-yyyy).")); continue; }
+                if (!ZeroOne(o.IsFrontPlate) || !ZeroOne(o.IsRearPlate) || !ZeroOne(o.IsTlpsticker)) { replies.Add(Fail("FrontPlate, RearPlate and TLP must be 0 or 1.")); continue; }
+                if (chassis!.Length > 20) { replies.Add(Fail("ChassisNumber can be at most 20 characters.")); continue; }
+                if ((o.RegNo?.Trim().Length ?? 0) > 20) { replies.Add(Fail("RegistrationNo can be at most 20 characters.")); continue; }
+
+                // invoiced sale bill line of this chassis at this dealer
+                var sale = await (from vd in _context.VehicleSaleBillDetails
+                                  join vh in _context.VehicleSaleBillHeaders on vd.VehicleSaleBillId equals vh.Id
+                                  where vd.ChassisNo == chassis && vh.DealerCode == dealer
+                                     && vh.Status != null && vh.Status.ToLower() == "invoiced"
+                                  orderby vh.Id descending
+                                  select new { vd, vh.SaleBillNo, vh.LedgerId })
+                                 .FirstOrDefaultAsync();
+                if (sale == null) { replies.Add(Fail($"No invoiced sale found for chassis {chassis} at dealer {dealer}.")); continue; }
+
+                var already = await _context.Hsrporders.FirstOrDefaultAsync(x =>
+                    x.ChassisNo == chassis && x.OrderNo == orderNo && x.Hsrpstatus == "Success");
+                if (already != null)
+                {
+                    replies.Add(new() { Status = "1", Message = $"CAF ALREADY SAVED (Order {orderNo})" });
+                    continue;
+                }
+
+                var regNo = string.IsNullOrWhiteSpace(o.RegNo) ? sale.vd.RegNo : o.RegNo!.Trim();
+                _context.Hsrporders.Add(new Hsrporder
+                {
+                    OrderNo = orderNo,
+                    OrderDate = orderDate.Value,
+                    DealerCode = dealer,
+                    ChassisNo = chassis,
+                    RegNo = regNo,
+                    InvoiceNo = sale.SaleBillNo,
+                    SaleBillNo = sale.SaleBillNo,
+                    SaleBillDetailsId = sale.vd.Id,
+                    CustomerLedgerId = sale.LedgerId,
+                    IsFrontPlate = o.IsFrontPlate!.Trim() == "1",
+                    IsRearPlate = o.IsRearPlate!.Trim() == "1",
+                    IsTlpsticker = o.IsTlpsticker!.Trim() == "1",
+                    Hsrpstatus = "Success",
+                    Hsrpresponse = "CAF SAVED SUCCESSFULLY (received from HSRP)",
+                    CreatedBy = "HSRP-API",
+                    CreatedDate = DateTime.Now
+                });
+                sale.vd.Hsrpstatus = "Success";
+                await _context.SaveChangesAsync();
+                replies.Add(new() { Status = "1", Message = "CAF SAVED SUCCESSFULLY" });
+            }
+            return replies;
+        }
 
         public async Task<List<Hsrporder>> CreateBulkHSRPOrder(List<HSRPOrderCreateViwModel> orders, string accessToken)
         {
@@ -304,7 +392,7 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
                     OrderDate = item.OrderDate.ToString("yyyy-MM-dd"),
                     RegDate = item.OrderDate.ToString("yyyy-MM-dd"),
                     ChassisNumber = item.ChassisNo,
-                    EngineNo = vehicle.MotorNo,
+                    EngineNo = vehicle?.MotorNo ?? "",   // 29.12.2026 no motor row for the chassis -> blank (optional field), not a crash
                     RegistrationNo = item.RegNo,
                     CustomerName = customerName,
                     VehicleClass = "2 WHEELER BOV-L2",
@@ -801,14 +889,31 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
 
             var ids = orders.Where(x => x.Id.HasValue).Select(x => x.Id.Value).ToList();
 
-            var dbOrders = await _context.Hsrporders.Where(x => ids.Contains(x.Id)).ToListAsync();
+            var allOrders = await _context.Hsrporders.Where(x => ids.Contains(x.Id)).ToListAsync();
+
+            // 29.12.2026 as per ERPConnect HSRP API (7. HSRP Inward): DCNumber = the DISPATCH number HSRP sent us (it was our
+            // own order no.), so inward is only possible after HSRP's dispatch has come in
+            var notDispatched = allOrders.Where(x => string.IsNullOrWhiteSpace(x.DispatchNumber)).ToList();
+            foreach (var order in notDispatched)
+            {
+                order.InwardStatus = "Failed";
+                order.InwardResponse = "Dispatch not received from HSRP yet - inward is possible after dispatch.";
+                order.UpdatedBy = userId;
+                order.UpdatedDate = DateTime.Now;
+            }
+            var dbOrders = allOrders.Except(notDispatched).ToList();
+            if (dbOrders.Count == 0)
+            {
+                await _context.SaveChangesAsync();
+                return allOrders;
+            }
 
             var inwardRequests = dbOrders.Select(x => new HSRPInwardRequestViewModel
             {
                 //Ver = "1.1",
                 VendorId = 14,
                 DealerCode = x.DealerCode,
-                DCNumber = x.OrderNo,
+                DCNumber = x.DispatchNumber,
                 RegistrationNo = x.RegNo,
                 ChassisNumber = x.ChassisNo,
                 FrontPlate = x.IsFrontPlate == true ? 1 : 0,
@@ -831,17 +936,20 @@ namespace DMS_BAPL_Data.Repositories.HSRPRepo
                             PropertyNameCaseInsensitive = true
                         });
 
-                var result = apiResponse?.FirstOrDefault();
-
-                foreach (var order in dbOrders)
+                // 29.12.2026 one reply per order, in the order sent (the first reply was applied to every order)
+                for (var i = 0; i < dbOrders.Count; i++)
                 {
+                    var order = dbOrders[i];
+                    var result = apiResponse != null && apiResponse.Count > 0
+                        ? (i < apiResponse.Count ? apiResponse[i] : apiResponse[0])
+                        : null;
                     order.InwardStatus = result?.STATUS == "1" ? "Success" : "Failed";
-                    order.InwardResponse = result?.MESSAGE;
+                    order.InwardResponse = result?.MESSAGE ?? "No response received";
                     order.UpdatedBy = userId;
                     order.UpdatedDate = DateTime.Now;
                 }
                 await _context.SaveChangesAsync();
-                return dbOrders;
+                return allOrders;
             }
             catch (Exception ex)
             {
