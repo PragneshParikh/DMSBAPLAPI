@@ -27,7 +27,7 @@ namespace DMS_BAPL_Utils.Helpers
 
         /// <summary>25.12.2026 page-specific buttons (Service Schedule, PDI Checklist, Insurance ...) use bits 4096, 8192, 16384 ...;
         /// what each bit means is set per page in MenuActionCatalog (Extras).</summary>
-        public const int Extra1 = 4096, Extra2 = 8192, Extra3 = 16384, Extra4 = 32768, Extra5 = 65536;
+        public const int Extra1 = 4096, Extra2 = 8192, Extra3 = 16384, Extra4 = 32768, Extra5 = 65536, Extra6 = 131072;
 
         public static readonly (int Bit, string Key, string Label)[] Actions =
         {
@@ -71,7 +71,7 @@ namespace DMS_BAPL_Utils.Helpers
             [5] = new("/workshop/item-master", 103),
             [7] = new("/api-tracking", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "View Payload") }),
             [8] = new("/battery-capacity-master", 39),
-            [23] = new("/job-card", 31, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "PDI Checklist"), new(MenuPermission.Extra4, "Search chassis across all dealers"), new(MenuPermission.Extra5, "Change customer ledger") }),
+            [23] = new("/job-card", 31, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "PDI Checklist"), new(MenuPermission.Extra4, "Search chassis across all dealers"), new(MenuPermission.Extra5, "Change customer ledger"), new(MenuPermission.Extra6, "Add Job customer") }),
             [24] = new("/kit-creation", 39),
             [29] = new("/material-transfer", 559),
             [33] = new("/parts-po-list", 551),
@@ -134,7 +134,7 @@ namespace DMS_BAPL_Utils.Helpers
             [157] = new("/historical-zero-hours-job-data", 33),
             [158] = new("/parts-d2d-report", 33),
             [159] = new("/new-zero-hours", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "Sync") }),
-            [160] = new("/b2bjobcards", 7, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "Search chassis across all dealers"), new(MenuPermission.Extra4, "Change customer ledger") }),
+            [160] = new("/b2bjobcards", 7, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "Search chassis across all dealers"), new(MenuPermission.Extra4, "Change customer ledger"), new(MenuPermission.Extra5, "Add Job customer") }),
             [161] = new("/ffir-verification", 417),
             [162] = new("/ffir-report", 33),
             [166] = new("/historical-free-service-claim-report", 33),

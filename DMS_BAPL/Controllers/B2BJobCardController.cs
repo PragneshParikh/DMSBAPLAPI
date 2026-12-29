@@ -136,9 +136,13 @@ namespace DMS_BAPL_Api.Controllers
         public Task<IActionResult> Get(Guid id, CancellationToken ct) =>
             Run(async c => Ok(await _service.GetAsync(c, id, ct)), "B2B job card");
 
+        // 29.12.2026 B2B job cards, Material Transfer and Repair Bill are now made in DMS only (dbo.JobCardHeader, InwardType = 'B2B',
+        // page /job-card-addForm/b2b). The JobCardScanner B2B job cards stay as they are: listed and opened read-only, never written.
+        public const string MovedToDms = "B2B job cards are now created and updated in DMS. Old JobCardScanner job cards are read-only.";
+        private IActionResult ReadOnly() => BadRequest(new { success = false, message = MovedToDms });
+
         [HttpPost]
-        public Task<IActionResult> Create([FromBody] B2BJobCardCreateRequest req, CancellationToken ct) =>
-            Run(async c => Ok(await _service.CreateAsync(c, req, Request.Headers["X-Client-Source"].ToString(), ct)), "Save B2B job card");
+        public IActionResult Create([FromBody] B2BJobCardCreateRequest req) => ReadOnly();
 
         /// <summary>
         /// Check-in photos, multipart/form-data: files (1..10 images) + captions (same order, optional). Stored like the
@@ -146,7 +150,9 @@ namespace DMS_BAPL_Api.Controllers
         /// </summary>
         [HttpPost("{id:guid}/photos")]
         [RequestSizeLimit(110_000_000)]
-        public Task<IActionResult> AddPhotos(Guid id, [FromForm] List<IFormFile> files, [FromForm] List<string>? captions, CancellationToken ct) =>
+        public IActionResult AddPhotos(Guid id) => ReadOnly();
+
+        private Task<IActionResult> AddPhotosOld(Guid id, List<IFormFile> files, List<string>? captions, CancellationToken ct) =>
             Run(async c =>
             {
                 files ??= new List<IFormFile>();
@@ -177,11 +183,9 @@ namespace DMS_BAPL_Api.Controllers
             }, "Save photos");
 
         [HttpPut("{id:guid}")]
-        public Task<IActionResult> Update(Guid id, [FromBody] B2BJobCardUpdateRequest req, CancellationToken ct) =>
-            Run(async c => Ok(await _service.UpdateAsync(c, id, req, ct)), "Update B2B job card");
+        public IActionResult Update(Guid id, [FromBody] B2BJobCardUpdateRequest req) => ReadOnly();
 
         [HttpPut("{id:guid}/form")]
-        public Task<IActionResult> UpdateForm(Guid id, [FromBody] B2BJobCardFormUpdateRequest req, CancellationToken ct) =>
-            Run(async c => Ok(await _service.UpdateFormAsync(c, id, req, ct)), "Update B2B job card form");
+        public IActionResult UpdateForm(Guid id, [FromBody] B2BJobCardFormUpdateRequest req) => ReadOnly();
     }
 }
