@@ -52,77 +52,11 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
         }
 
         // ── Tax calculation ─────────────────────────────────────────────────
-        // Canonical tax "bucket" a TaxCode belongs to - "CGST", "SGST", or
-        // null. (IGST is intentionally not resolved here - see below.)
-        private static string? GetTaxBucket(string? taxCode)
+        // Use the ItemMaster CGST/SGST values shown on the create page.
+        // Interstate IGST is the sum of those two rates.
+        private static List<(string TaxCode, decimal TaxRate, decimal TaxAmount)> ComputeTaxLines(
+            decimal cgstRate, decimal sgstRate, bool isInterState, decimal lineAmount)
         {
-            if (string.IsNullOrEmpty(taxCode)) return null;
-            var upper = taxCode.ToUpperInvariant();
-            if (upper.Contains("CGST")) return "CGST";
-            if (upper.Contains("SGST")) return "SGST";
-            if (upper.Contains("IGST")) return "IGST";
-            return null;
-        }
-
-        private static bool IsCgstOrSgstCode(string? taxCode)
-        {
-            var bucket = GetTaxBucket(taxCode);
-            return bucket == "CGST" || bucket == "SGST";
-        }
-
-        // Selects at most one CGST row and one SGST row from an AtaxCode
-        // group's tax codes (collapsing any duplicate/rate-suffixed rows,
-        // e.g. "CGST" and "CGST9" both present, down to one per bucket).
-        // Any separately-tagged "IGST" row in the same group is deliberately
-        // ignored here - it is never used as the source of the IGST rate.
-        private static List<AggregateTaxCode> SelectLocalCgstSgstTaxes(List<AggregateTaxCode> aggregateTaxes)
-        {
-            return aggregateTaxes
-                .Where(agg => IsCgstOrSgstCode(agg.TaxCode))
-                .GroupBy(agg => GetTaxBucket(agg.TaxCode))
-                .Select(g => g.OrderBy(x => x.SrNo).First())
-                .ToList();
-        }
-
-        // Computes the tax line(s) to apply to `lineAmount` (Dealer Price x
-        // Qty). IGST is ALWAYS derived as CGST% + SGST% - under GST law the
-        // interstate rate equals the combined intrastate rate for the same
-        // HSN, so there is no independent "IGST rate" to look up. This is
-        // what previously went wrong: a separately-maintained "IGST"
-        // AggregateTaxCode row (9%) disagreed with the correct combined rate
-        // (CGST 9% + SGST 9% = 18%). By deriving IGST here instead of
-        // reading a second, independently-maintained row, the rate shown
-        // when a part is added and the rate actually persisted on save can
-        // never disagree again - both come from the same CGST/SGST source.
-        private async Task<List<(string TaxCode, decimal TaxRate, decimal TaxAmount)>> ComputeTaxLinesAsync(
-            string hsnCode, bool isInterState, DateTime poDate, decimal lineAmount)
-        {
-            // Always resolve the LOCAL (intrastate, StateFlag "S") HSN tax
-            // mapping - this is where CGST and SGST are configured, and is
-            // the single source of truth regardless of transaction direction.
-            var localHsnTax = await _repo.GetHSNTaxWithFallbackAsync(hsnCode, "S", poDate);
-            if (localHsnTax == null)
-                throw new Exception($"{StringConstants.NoTaxConfig} {hsnCode} on {poDate}");
-
-            var aggregateTaxes = await _repo.GetAggregateTaxesAsync(localHsnTax.AtaxCode);
-            var localTaxes = SelectLocalCgstSgstTaxes(aggregateTaxes);
-
-            decimal cgstRate = 0, sgstRate = 0;
-
-            foreach (var agg in localTaxes)
-            {
-                // Date-aware lookup: the rate applied is always the one
-                // effective as of THIS PO's date, so re-saving a different
-                // PO later (after the tax master changes) can never change
-                // what an already-saved PO computed.
-                var taxMaster = await _repo.GetTaxMasterAsync(agg.TaxCode, poDate);
-                if (taxMaster == null) continue;
-
-                var bucket = GetTaxBucket(taxMaster.TaxCode);
-                if (bucket == "CGST") cgstRate = taxMaster.TaxRate;
-                else if (bucket == "SGST") sgstRate = taxMaster.TaxRate;
-            }
-
             var lines = new List<(string, decimal, decimal)>();
 
             if (isInterState)
@@ -235,7 +169,7 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
 
                     // lineAmount here is Dealer Price x Qty - the IGST (or
                     // CGST+SGST) rate is applied against this figure.
-                    var taxLines = await ComputeTaxLinesAsync(hsn.Hsncode, isInterState, model.PODate, lineAmount);
+                    var taxLines = ComputeTaxLines(itemMaster.Cgst, itemMaster.Sgst, isInterState, lineAmount);
 
                     int taxLine = 1;
                     decimal totalTax = 0;
@@ -356,7 +290,7 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
                     if (itemMaster.Hsncode == null)
                         throw new Exception($"{StringConstants.HSNCodeMissing} {item.ItemCode}");
 
-                    var taxLines = await ComputeTaxLinesAsync(itemMaster.Hsncode, isInterState, model.PODate, lineAmount);
+                    var taxLines = ComputeTaxLines(itemMaster.Cgst, itemMaster.Sgst, isInterState, lineAmount);
 
                     int taxLine = 1;
                     decimal totalTax = 0;
@@ -756,7 +690,7 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
                     if (hsn == null)
                         throw new Exception(StringConstants.HSNNotFound);
 
-                    var taxLines = await ComputeTaxLinesAsync(hsn.Hsncode, isInterState, model.PODate, lineAmount);
+                    var taxLines = ComputeTaxLines(itemMaster.Cgst, itemMaster.Sgst, isInterState, lineAmount);
 
                     int taxLine = 1;
                     decimal totalTax = 0;

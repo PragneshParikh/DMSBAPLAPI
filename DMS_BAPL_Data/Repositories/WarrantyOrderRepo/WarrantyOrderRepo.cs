@@ -751,6 +751,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyOrderRepo
                         x.BaplServiceHeadName,
                         x.BaplServiceLocationCode,
                         x.OdometerAtCheckIn,
+                        SaleDate = x.Vehicle == null ? null : x.Vehicle.PurchaseDate,
                         MotorNo = x.Vehicle == null ? null : x.Vehicle.MotorNo
                     })
                     .FirstOrDefaultAsync()
@@ -769,6 +770,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyOrderRepo
                         x.BaplServiceHeadName,
                         x.BaplServiceLocationCode,
                         x.OdometerAtCheckIn,
+                        SaleDate = x.Vehicle == null ? null : x.Vehicle.PurchaseDate,
                         MotorNo = x.Vehicle == null ? null : x.Vehicle.MotorNo
                     })
                     .FirstOrDefaultAsync();
@@ -798,6 +800,26 @@ namespace DMS_BAPL_Data.Repositories.WarrantyOrderRepo
                 : null;
             locationName ??= claim.LocationName;
 
+            DateTime? saleDate = b2bJobCard?.SaleDate?.ToDateTime(TimeOnly.MinValue);
+            if (!saleDate.HasValue && jobCardHeader != null)
+            {
+                saleDate = await _context.JobCardCustomers
+                    .AsNoTracking()
+                    .Where(customer => customer.JobCardHeaderId == jobCardHeader.Id)
+                    .OrderByDescending(customer => customer.CreatedDate)
+                    .Select(customer => customer.SaleDate)
+                    .FirstOrDefaultAsync();
+            }
+
+            if (!saleDate.HasValue && !string.IsNullOrWhiteSpace(claim.ChassisNo))
+            {
+                saleDate = await _context.ChassisDetails
+                    .AsNoTracking()
+                    .Where(chassis => chassis.ChassisNo == claim.ChassisNo)
+                    .Select(chassis => chassis.SaleDate)
+                    .FirstOrDefaultAsync();
+            }
+
             return new WarrantyJCClaimFullViewModel
             {
                 Id = claim.Id,
@@ -818,6 +840,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyOrderRepo
                 JobCardDate = b2bJobCard?.CreatedAt
                     ?? jobCardHeader?.JobinDate?.ToDateTime(TimeOnly.MinValue)
                     ?? jobCardHeader?.CreatedDate,
+                SaleDate = saleDate,
 
                 InvoiceNo = claim.RepairBillHeader != null
                     ? $"{claim.RepairBillHeader.Prefix}{claim.RepairBillHeader.BillNo}"

@@ -156,6 +156,8 @@ namespace DMS_BAPL_Data.Services.MenuRightsService
                 _db, new[] { identityUser?.Email, identityUser?.UserName }, ct);
             if (employee?.HasOwnRights == true)
                 return Merge(employee.OwnRights!.Select(r => new Row(r.SubMenuId, r.Permission)));
+            if (employee?.HasDesignationRights == true)
+                return Merge(employee.DesignationRights!.Select(r => new Row(r.SubMenuId, r.Permission)));
 
             var roleIds = new List<string>();
             if (identityUser != null)

@@ -185,6 +185,10 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                 {
                     roleRights = BgEmployeeAccess.AsRoleRights(bgEmp.OwnRights!);
                 }
+                else if (bgEmp?.HasDesignationRights == true)
+                {
+                    roleRights = BgEmployeeAccess.AsRoleRights(bgEmp.DesignationRights!);
+                }
                 else
                 {
                     foreach (var rid in roleIds)

@@ -288,6 +288,11 @@ namespace DMS_BAPL_Api.Controllers
                 }
 
             }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning(ex, "Repair bill update was rejected.");
+                return BadRequest(new { Success = false, Message = ex.Message, Details = ex.Message });
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "An error occurred while updating the repair bill.");

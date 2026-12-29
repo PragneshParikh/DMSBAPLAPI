@@ -13,5 +13,6 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? ApprovalStatus { get; set; }
         public string OrderType { get; set; }
         public string? DealerCode { get; set; }
+        public string? LocationCode { get; set; }
     }
 }

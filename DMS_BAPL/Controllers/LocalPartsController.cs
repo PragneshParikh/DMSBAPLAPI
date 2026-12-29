@@ -97,19 +97,40 @@ public sealed class LocalPartsController : ControllerBase
     [ProducesResponseType(typeof(IReadOnlyList<LocalPartsLocationResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> GetWorkshopLocations(CancellationToken cancellationToken)
+    public async Task<IActionResult> GetWorkshopLocations(
+        [FromQuery] string? dealerCode,
+        CancellationToken cancellationToken)
     {
-        if (!TryGetCallerScope(out var dealerCode, out var canAccessAllDealers))
+        if (!TryGetCallerScope(out var callerDealerCode, out var canAccessAllDealers))
             return Forbid();
-        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(dealerCode))
+        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(callerDealerCode))
+            return Unauthorized("Dealer code not found.");
+
+        var effectiveDealerCode = canAccessAllDealers
+            ? dealerCode?.Trim()
+            : GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+        if (!canAccessAllDealers && string.IsNullOrWhiteSpace(effectiveDealerCode))
             return Unauthorized("Dealer code not found.");
 
         try
         {
             var locations = await _localPartsService.GetWorkshopLocationsAsync(
-                dealerCode,
-                canAccessAllDealers,
+                effectiveDealerCode,
+                canAccessAllDealers && string.IsNullOrWhiteSpace(effectiveDealerCode),
                 cancellationToken);
+            if (!canAccessAllDealers)
+            {
+                var locationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                if (!string.IsNullOrWhiteSpace(locationCode))
+                {
+                    locations = locations
+                        .Where(location => string.Equals(
+                            location.LocationCode?.Trim(),
+                            locationCode.Trim(),
+                            StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                }
+            }
             return Ok(locations);
         }
         catch (Exception ex)
@@ -770,10 +791,11 @@ public sealed class LocalPartsController : ControllerBase
             role.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
             role.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase));
         var isDealer = roles.Any(role => role.Equals("Dealer", StringComparison.OrdinalIgnoreCase));
+        var isEmployee = roles.Any(role => role.Equals("Employee", StringComparison.OrdinalIgnoreCase));
         dealerCode = canAccessAllDealers
             ? null
             : GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
-        return canAccessAllDealers || isDealer;
+        return canAccessAllDealers || isDealer || isEmployee;
     }
 
 

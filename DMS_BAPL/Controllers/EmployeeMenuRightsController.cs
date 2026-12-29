@@ -11,7 +11,7 @@ namespace DMS_BAPL_Api.Controllers
 {
     /// <summary>
     /// 27.11.2026 - Role Menu Rights screen: rights for ONE BG employee of a role (Sales / Service ...).
-    ///   GET    api/menu-rights/employee/list?roleId=        employees mapped to that role (BG Employee Master)
+    ///   GET    api/menu-rights/employee/list?roleId=        BG employees for BgEmployee, or employees mapped to a functional role
     ///   GET    api/menu-rights/employee/{employeeId}?roleId= menu tree with his rights (his own, or the role's if none)
     ///   POST   api/menu-rights/employee/save                 { employeeId, rights:[{menuId, subMenuId, permission}] }
     ///   DELETE api/menu-rights/employee/{employeeId}         remove his own rights -> he uses the role rights again
@@ -58,7 +58,7 @@ namespace DMS_BAPL_Api.Controllers
         }
 
         [HttpGet("list")]
-        public async Task<IActionResult> List([FromQuery] string roleId)
+        public async Task<IActionResult> List([FromQuery] string roleId, [FromQuery] int? designationId)
         {
             var g = Guard(true); if (g != null) return g;
             try
@@ -68,13 +68,38 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrWhiteSpace(roleName))
                     return Ok(new { tableReady = true, data = Array.Empty<object>() });
 
-                var upper = roleName.Trim().ToUpper();
-                var employees = await (
-                    from m in _context.BgEmployeeRoleMappings.AsNoTracking()
-                    join e in _context.BgEmployeeMasters.AsNoTracking() on m.BgEmployeeId equals e.Id
-                    where m.RoleName.ToUpper() == upper
-                    select new { e.Id, e.EmployeeCode, e.FirstName, e.LastName, e.EmailId, e.IsActive }
-                ).Distinct().ToListAsync();
+                var upper = roleName.Trim().ToUpperInvariant();
+                IQueryable<BgEmployeeMaster> employeeQuery = _context.BgEmployeeMasters.AsNoTracking();
+                if (upper != "BGEMPLOYEE")
+                {
+                    var mappedEmployeeIds = _context.BgEmployeeRoleMappings.AsNoTracking()
+                        .Where(mapping => mapping.RoleName.ToUpper() == upper)
+                        .Select(mapping => mapping.BgEmployeeId)
+                        .Distinct();
+                    employeeQuery = employeeQuery.Where(employee => mappedEmployeeIds.Contains(employee.Id));
+                }
+                if (designationId.HasValue)
+                    employeeQuery = employeeQuery.Where(employee => employee.DesignationId == designationId.Value);
+
+                var employees = await employeeQuery
+                    .Select(e => new
+                    {
+                        e.Id,
+                        e.EmployeeCode,
+                        e.FirstName,
+                        e.LastName,
+                        e.EmailId,
+                        e.IsActive,
+                        designationName = e.DesignationNavigation != null
+                            ? e.DesignationNavigation.DesignationName
+                            : null,
+                        departmentName = e.DepartmentNavigation != null
+                            ? e.DepartmentNavigation.DepartmentName
+                            : e.DesignationNavigation != null && e.DesignationNavigation.Department != null
+                                ? e.DesignationNavigation.Department.DepartmentName
+                                : null
+                    })
+                    .ToListAsync();
 
                 // which of them already have their own rights
                 var withOwn = new HashSet<int>();
@@ -101,6 +126,8 @@ namespace DMS_BAPL_Api.Controllers
                         employeeCode = e.EmployeeCode,
                         name = $"{e.FirstName} {e.LastName}".Trim(),
                         email = e.EmailId,
+                        designationName = e.designationName,
+                        departmentName = e.departmentName,
                         isActive = e.IsActive,
                         hasOwnRights = withOwn.Contains(e.Id)
                     });
@@ -120,17 +147,36 @@ namespace DMS_BAPL_Api.Controllers
             try
             {
                 var tree = await _rightsRepo.GetMenuTreeWithRightsAsync(roleId);
+                var designationId = await _context.BgEmployeeMasters.AsNoTracking()
+                    .Where(employee => employee.Id == employeeId)
+                    .Select(employee => (int?)employee.DesignationId)
+                    .FirstOrDefaultAsync();
+                if (!designationId.HasValue)
+                    return NotFound(new { success = false, message = "BG employee not found." });
+
                 var own = await BgEmployeeAccess.GetOwnRightsAsync(_context, employeeId);
                 var hasOwn = own != null && own.Count > 0;
+                var designationRights = hasOwn
+                    ? null
+                    : await BgEmployeeAccess.GetDesignationRightsAsync(_context, designationId.Value);
+                var hasDesignationRights = designationRights != null && designationRights.Count > 0;
 
-                if (hasOwn)
+                var effectiveRights = hasOwn ? own : hasDesignationRights ? designationRights : null;
+                if (effectiveRights != null)
                 {
-                    var lookup = own!.GroupBy(r => r.SubMenuId).ToDictionary(x => x.Key, x => x.Aggregate(0, (a, r) => a | r.Permission));
+                    var lookup = effectiveRights.GroupBy(r => r.SubMenuId).ToDictionary(x => x.Key, x => x.Aggregate(0, (a, r) => a | r.Permission));
                     foreach (var sub in tree.SelectMany(t => t.SubMenus))
                         sub.Permission = lookup.TryGetValue(sub.SubMenuId, out var p) ? p : 0;
                 }
 
-                return Ok(new { employeeId, hasOwnRights = hasOwn, tableReady = own != null, groups = tree });
+                return Ok(new
+                {
+                    employeeId,
+                    hasOwnRights = hasOwn,
+                    hasDesignationRights,
+                    tableReady = own != null,
+                    groups = tree
+                });
             }
             catch (Exception ex)
             {

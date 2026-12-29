@@ -308,7 +308,8 @@ namespace DMS_BAPL_Data.Repositories.LocationMasterRepo
                 {
                     locname = x.Locname,
                     locCode = x.Loccode,
-                    locareadidNo = x.Locareaidno
+                    locareadidNo = x.Locareaidno,
+                    dealerCode = x.Dealercode
                 })
                 .ToListAsync();
 
@@ -516,7 +517,15 @@ namespace DMS_BAPL_Data.Repositories.LocationMasterRepo
 
             if (!string.IsNullOrWhiteSpace(dealerCode))
             {
-                query = query.Where(x => x.Dealercode == dealerCode);
+                var dealerCodes = dealerCode
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (dealerCodes.Length > 0)
+                {
+                    query = query.Where(x => x.Dealercode != null &&
+                        dealerCodes.Contains(x.Dealercode));
+                }
             }
 
             return await query

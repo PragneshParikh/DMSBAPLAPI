@@ -85,6 +85,9 @@ namespace DMS_BAPL_Data.Repositories.UwLineItemRepo
             else if (dealerCodes.Length > 1)
                 query = query.Where(x => dealerCodes.Contains(x.c.DealerCode));
 
+            if (!string.IsNullOrWhiteSpace(filter.LocationCode))
+                query = query.Where(x => x.c.LocationCode == filter.LocationCode);
+
             if (filter.DateFrom.HasValue)
                 query = query.Where(x => x.c.ClaimDate >= filter.DateFrom.Value);
 
@@ -802,9 +805,13 @@ namespace DMS_BAPL_Data.Repositories.UwLineItemRepo
         //    );
         //}
 
-        public async Task<(bool Success, string? ErrorMessage)> ApproveUwLineItem(UwLineItemActionViewModel model, string? userId)
+        public async Task<(bool Success, string? ErrorMessage)> ApproveUwLineItem(
+            UwLineItemActionViewModel model,
+            string? userId,
+            string? dealerCodes,
+            string? locationCode)
         {
-            var lineItem = await _context.UwLineItems
+            var lineItem = await GetScopedLineItems(dealerCodes, locationCode)
                 .FirstOrDefaultAsync(u => u.Id == model.Id);
 
             if (lineItem == null)
@@ -830,13 +837,18 @@ namespace DMS_BAPL_Data.Repositories.UwLineItemRepo
             return (true, null);
         }
 
-        public async Task<(bool Success, string? ErrorMessage)> RejectUwLineItem(UwLineItemActionViewModel model, string? userId)
+        public async Task<(bool Success, string? ErrorMessage)> RejectUwLineItem(
+            UwLineItemActionViewModel model,
+            string? userId,
+            string? dealerCodes,
+            string? locationCode)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
 
             try
             {
-                var lineItem = await _context.UwLineItems.FirstOrDefaultAsync(u => u.Id == model.Id);
+                var lineItem = await GetScopedLineItems(dealerCodes, locationCode)
+                    .FirstOrDefaultAsync(u => u.Id == model.Id);
 
                 if (lineItem == null)
                 {
@@ -987,6 +999,27 @@ namespace DMS_BAPL_Data.Repositories.UwLineItemRepo
             await _context.SaveChangesAsync();
 
             return (true, null);
+        }
+
+        private IQueryable<UwLineItem> GetScopedLineItems(string? dealerCodes, string? locationCode)
+        {
+            var query = _context.UwLineItems.Include(u => u.WarrantyJcclaim).AsQueryable();
+            var allowedDealerCodes = (dealerCodes ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (allowedDealerCodes.Length == 1)
+                query = query.Where(u => u.WarrantyJcclaim.DealerCode == allowedDealerCodes[0]);
+            else if (allowedDealerCodes.Length > 1)
+                query = query.Where(u => allowedDealerCodes.Contains(u.WarrantyJcclaim.DealerCode));
+            else if (!string.IsNullOrWhiteSpace(dealerCodes))
+                query = query.Where(_ => false);
+
+            if (!string.IsNullOrWhiteSpace(locationCode))
+                query = query.Where(u => u.WarrantyJcclaim.LocationCode == locationCode);
+
+            return query;
         }
     }
 }

@@ -236,7 +236,10 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<IEnumerable<object>>> GetItemsWithHsnTaxGroupId([FromQuery] int? groupId, string? dealerCode)
+        public async Task<ActionResult<IEnumerable<object>>> GetItemsWithHsnTaxGroupId(
+            [FromQuery] int? groupId,
+            [FromQuery] string? dealerCode,
+            [FromQuery] string? dealerLocation)
         {
             try
             {
@@ -252,7 +255,7 @@ namespace DMS_BAPL_Api.Controllers
                         return Forbid();
                 }
 
-                var items = await _itemMasterService.GetItemsWithHSNTaxGroupId(groupId, dealerCode);
+                var items = await _itemMasterService.GetItemsWithHSNTaxGroupId(groupId, dealerCode, dealerLocation);
 
                 return Ok(items);
             }
