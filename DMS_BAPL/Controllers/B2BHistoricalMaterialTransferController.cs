@@ -27,19 +27,53 @@ namespace DMS_BAPL_Api.Controllers
                        adminRoles.Contains(c.Value.Trim().ToLower())) == true;
         }
 
+        private async Task<(Guid? DealerId, bool IsValidDealer)> ResolveDealerAsync(string? dealerId)
+        {
+            if (string.IsNullOrWhiteSpace(dealerId))
+                return (null, false);
+
+            var value = dealerId.Trim();
+            if (Guid.TryParse(value, out var parsedGuid))
+                return parsedGuid == Guid.Empty ? (null, false) : (parsedGuid, true);
+
+            var dealerExists = await _context.DealerMasters
+                .AsNoTracking()
+                .AnyAsync(d => d.Compcode == value || d.Dealercode == value);
+
+            if (!dealerExists)
+                return (null, false);
+
+            var transferPrefix = "MT-" + value + "-";
+
+            var resolvedGuid = await _context.B2BMaterialTransferDocs
+                .AsNoTracking()
+                .Where(h => h.DealerId.HasValue && h.DealerId.Value != Guid.Empty &&
+                    ((h.Location != null && h.Location.StartsWith(value)) ||
+                     (h.TransferNumber != null && h.TransferNumber.StartsWith(transferPrefix))))
+                .Select(h => h.DealerId)
+                .FirstOrDefaultAsync();
+
+            return (resolvedGuid, true);
+        }
+
         [HttpGet("list")]
         public async Task<IActionResult> List(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? dealerId = null,
             [FromQuery] string? itemDescription = null,
             [FromQuery] int pageIndex = 1,
             [FromQuery] int pageSize = 100)
         {
             try
             {
-                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                var (resolvedDealerId, isValidDealer) = await ResolveDealerAsync(dealerId);
+
+                if (!IsAdmin() && !isValidDealer)
                     return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                if (!IsAdmin() && !resolvedDealerId.HasValue)
+                    return Ok(new { totalRecords = 0, pageIndex, pageSize, data = Array.Empty<object>() });
 
                 pageIndex = Math.Max(1, pageIndex);
                 pageSize = Math.Clamp(pageSize, 10, 500);
@@ -53,8 +87,8 @@ namespace DMS_BAPL_Api.Controllers
                     query = query.Where(h => h.TransferDate >= from.Value);
                 if (toExclusive.HasValue)
                     query = query.Where(h => h.TransferDate < toExclusive.Value);
-                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
-                    query = query.Where(h => h.DealerId == dealerId.Value);
+                if (resolvedDealerId.HasValue && resolvedDealerId.Value != Guid.Empty)
+                    query = query.Where(h => h.DealerId == resolvedDealerId.Value);
 
                 if (!string.IsNullOrWhiteSpace(itemDescription))
                 {
@@ -152,13 +186,18 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> ExportExcel(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? dealerId = null,
             [FromQuery] string? itemDescription = null)
         {
             try
             {
-                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                var (resolvedDealerId, isValidDealer) = await ResolveDealerAsync(dealerId);
+
+                if (!IsAdmin() && !isValidDealer)
                     return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                if (!IsAdmin() && !resolvedDealerId.HasValue)
+                    return Ok(Array.Empty<object>());
 
                 DateTime? from = fromDate?.Date;
                 DateTime? toExclusive = toDate?.Date.AddDays(1);
@@ -169,8 +208,8 @@ namespace DMS_BAPL_Api.Controllers
                     docQuery = docQuery.Where(h => h.TransferDate >= from.Value);
                 if (toExclusive.HasValue)
                     docQuery = docQuery.Where(h => h.TransferDate < toExclusive.Value);
-                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
-                    docQuery = docQuery.Where(h => h.DealerId == dealerId.Value);
+                if (resolvedDealerId.HasValue && resolvedDealerId.Value != Guid.Empty)
+                    docQuery = docQuery.Where(h => h.DealerId == resolvedDealerId.Value);
 
                 if (!string.IsNullOrWhiteSpace(itemDescription))
                 {
