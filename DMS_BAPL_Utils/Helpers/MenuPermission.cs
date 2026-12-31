@@ -50,8 +50,12 @@ namespace DMS_BAPL_Utils.Helpers
         };
 
         /// <summary>Actions this page offers (mask). Pages outside the catalog: the old five + Export.</summary>
-        public static int Available(int subMenuId) =>
-            MenuActionCatalog.Pages.TryGetValue(subMenuId, out var p) ? (p.Mask | View | p.ExtraMask) : (Legacy | Export);
+        public static int Available(int subMenuId)
+        {
+            // 29.12.2026 a sub-screen offers the same actions / page buttons as its page
+            if (MenuActionCatalog.ScreenParents.TryGetValue(subMenuId, out var parent)) subMenuId = parent;
+            return MenuActionCatalog.Pages.TryGetValue(subMenuId, out var p) ? (p.Mask | View | p.ExtraMask) : (Legacy | Export);
+        }
     }
 
     /// <summary>a page-specific button with its own right (label as on the button)</summary>
@@ -64,13 +68,21 @@ namespace DMS_BAPL_Utils.Helpers
 
     public static class MenuActionCatalog
     {
+        /// <summary>29.12.2026 sub-screen (MenuMaster.IsScreen) -> its page; filled from the database by ScreenMap</summary>
+        public static volatile IReadOnlyDictionary<int, int> ScreenParents = new Dictionary<int, int>();
+
         // SubMenuId (MenuMaster.Id = Angular route data[0]) -> path, available actions mask.  Generated 25.12.2026.
         public static readonly IReadOnlyDictionary<int, MenuActionPage> Pages = new Dictionary<int, MenuActionPage>
         {
-            [3] = new("/location-master", 97, new MenuExtraAction[] { new(MenuPermission.Extra1, "Sync ERP") }),
+            // 29.12.2026 sub-page scan: actions used by buttons on detail / add / edit screens of a page were missing here,
+            // so the box could not be ticked (Parts Inward detail Save = Edit, EBW invoice Edit, Warranty Packaging Edit/Delete ...)
+            [3] = new("/location-master", 101, new MenuExtraAction[] { new(MenuPermission.Extra1, "Sync ERP") }),
             [5] = new("/workshop/item-master", 103),
             [7] = new("/api-tracking", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "View Payload") }),
             [8] = new("/battery-capacity-master", 39),
+            // 29.12.2026 Lot Inspection: list View + Excel; double-click to open /lot-inspection-details/:invoiceNo and its Save
+            // are separate rights (were both Edit)
+            [18] = new("/lotinspection", 33, new MenuExtraAction[] { new(MenuPermission.Extra1, "Open inspection details"), new(MenuPermission.Extra2, "Save inspection (details page)") }),
             [23] = new("/job-card", 31, new MenuExtraAction[] { new(MenuPermission.Extra1, "Service Schedule"), new(MenuPermission.Extra2, "FFIR"), new(MenuPermission.Extra3, "PDI Checklist"), new(MenuPermission.Extra4, "Search chassis across all dealers"), new(MenuPermission.Extra5, "Change customer ledger"), new(MenuPermission.Extra6, "Add Job customer") }),
             [24] = new("/kit-creation", 39),
             [29] = new("/material-transfer", 559),
@@ -81,7 +93,7 @@ namespace DMS_BAPL_Utils.Helpers
             [42] = new("/job-card-report", 33),
             [51] = new("/repair-bill", 575, new MenuExtraAction[] { new(MenuPermission.Extra1, "Insurance"), new(MenuPermission.Extra2, "Discount") }),
             [53] = new("/circular", 7, new MenuExtraAction[] { new(MenuPermission.Extra1, "Circular Permission") }),
-            [54] = new("/labour-master-import", 97),
+            [54] = new("/labour-master-import", 99),
             [55] = new("/labour-rate-master", 37),
             [56] = new("/complaint-master", 39),
             [58] = new("/stock-summary-detail", 33),
@@ -92,9 +104,9 @@ namespace DMS_BAPL_Utils.Helpers
             [69] = new("/service-head-master", 47),
             [70] = new("/service-type-master", 47),
             [71] = new("/job-source-master", 47),
-            [66] = new("/free-service-claim", 51, new MenuExtraAction[] { new(MenuPermission.Extra1, "Generate Invoice") }),
+            [66] = new("/free-service-claim", 55, new MenuExtraAction[] { new(MenuPermission.Extra1, "Generate Invoice") }),
             [73] = new("/vehicle-info", 5),
-            [74] = new("/warranty-job-card-claim", 571),
+            [74] = new("/warranty-job-card-claim", 575),
             [75] = new("/role-master", 47),
             [76] = new("/bgemployee-master", 47),
             [77] = new("/counter-bill", 63, new MenuExtraAction[] { new(MenuPermission.Extra1, "Discount") }),
@@ -103,14 +115,14 @@ namespace DMS_BAPL_Utils.Helpers
             [92] = new("/repair-bill-report", 33),
             [93] = new("/parts-stock-details", 33),
             [98] = new("/estimate", 55, new MenuExtraAction[] { new(MenuPermission.Extra1, "Insurance"), new(MenuPermission.Extra2, "Email Estimate") }),
-            [99] = new("/parts-inward", 43),
+            [99] = new("/parts-inward", 47),
             [100] = new("/bg-role-master", 47),
-            [106] = new("/ebw-invoice", 11, new MenuExtraAction[] { new(MenuPermission.Extra1, "Discount"), new(MenuPermission.Extra2, "Search chassis across all dealers") }),
+            [106] = new("/ebw-invoice", 15, new MenuExtraAction[] { new(MenuPermission.Extra1, "Discount"), new(MenuPermission.Extra2, "Search chassis across all dealers") }),
             [111] = new("/ebw-report", 63),
             [112] = new("/warranty-order", 47),
             [113] = new("/warranty-invoice", 63),
             [115] = new("/uw-line-item", 397),
-            [116] = new("/warranty-packaging", 51),
+            [116] = new("/warranty-packaging", 63),
             [117] = new("/dispatch-master", 47),
             [123] = new("/warranty-register", 33),
             [125] = new("/department-master", 47),
@@ -120,7 +132,7 @@ namespace DMS_BAPL_Utils.Helpers
             [137] = new("/vehicle-sale-import", 105),
             [140] = new("/vehicle-dispatch-import", 1129),
             [142] = new("/", 1),
-            [145] = new("/bg-free-service", 385),
+            [145] = new("/bg-free-service", 389),
             [146] = new("/jobcard-servicehistory-import", 105),
             [147] = new("/service-history", 49),
             [148] = new("/job-data", 33),

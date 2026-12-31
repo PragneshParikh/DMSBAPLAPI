@@ -17,6 +17,10 @@ public partial class MenuMaster
 
     public string? ModuleName { get; set; }
 
+    /// <summary>29.12.2026 sub-screen of the page in ParentMenuId (add / edit / detail / print page): own rights row in
+    /// Role Menu Rights, never shown in the sidebar. Column added by docs/08_screen_rights.sql.</summary>
+    public bool IsScreen { get; set; }
+
     public string CreatedBy { get; set; } = null!;
 
     public DateTime CreatedDate { get; set; }

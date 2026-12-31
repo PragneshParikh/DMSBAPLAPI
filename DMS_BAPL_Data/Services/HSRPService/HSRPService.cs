@@ -185,5 +185,8 @@ namespace DMS_BAPL_Data.Services.HSRPService
         {
             return await _hsrpRepo.ReceiveFitmentAsync(request);
         }
+
+        public Task<List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementReply>> ReceiveOrderPlacementAsync(List<DMS_BAPL_Data.Helpers.HsrpOrderPlacementRequest> orders)
+            => _hsrpRepo.ReceiveOrderPlacementAsync(orders);
     }
 }

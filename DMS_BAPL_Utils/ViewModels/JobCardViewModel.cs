@@ -70,6 +70,18 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? State { get; set; }
         public string? Pin { get; set; }
 
+        // 31.12.2026 latest job of the chassis (DMS job card or dbo.ServicehistoryNewDMS): its customer is kept
+        public string? LastJobPartyName { get; set; }
+        public string? LastJobMobile { get; set; }
+        public int? LastJobLedgerId { get; set; }
+        public DateTime? LastJobDate { get; set; }
+        public string? LastJobSource { get; set; }
+        // 31.12.2026 open job card of the chassis (OpenJobInDms = blocks a new job card)
+        public string? OpenJobCardNo { get; set; }
+        public string? OpenJobOpenedBy { get; set; }
+        public DateTime? OpenJobDate { get; set; }
+        public string? OpenJobDealer { get; set; }
+        public bool OpenJobInDms { get; set; }
     }
     public class JobSourceViewModel
     {
@@ -116,6 +128,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public bool? IsPdiSuccess { get; set; }
         public string? JobStatus { get; set; }
         public string? InwardType { get; set; } 
+        /// <summary>30.12.2026 B2B priority (B2BPriorityMaster.Id)</summary>
+        public int? Priority { get; set; }
         public bool? IsDelete { get; set; }
         public string CreatedBy { get; set; } = null!;
         public DateTime CreatedDate { get; set; }

@@ -184,6 +184,32 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                         g => g.Sum(x => x.Qty)
                     );
 
+                // 29.12.2026 location (or dealer) changed on an existing bill: the old parts go back to the OLD location's
+                // stock and the bill's parts are taken from the NEW one (before, only the difference was booked, all at the
+                // new location)
+                var oldDealer = header.DealerCode;
+                var oldLoc = header.LocCode;
+                if (!string.Equals(oldLoc, model.Header.LocCode, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(oldDealer, model.Header.DealerCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var old in oldParts.Where(x => x.Value > 0))
+                    {
+                        await _partInventoryService.UpdateIncoming(new PartsInventory
+                        {
+                            ItemCode = old.Key,
+                            VoucherNo = header.BillNo,
+                            TransType = "TI",
+                            BatchTransQty = (int)old.Value,
+                            VendorCode = oldDealer,
+                            DealerLocation = oldLoc,
+                            Potype = "COUNTERBILL",
+                            CreatedBy = userName,
+                            CreatedDate = DateTime.Now
+                        });
+                    }
+                    oldParts = new Dictionary<string, int>();   // everything is taken again from the new location below
+                }
+
                 // Update Header
                 header.DealerCode = model.Header.DealerCode;
                 header.BillDate = model.Header.BillDate;
@@ -333,7 +359,8 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                         {
                             CounterBillId = x.CounterBillId,
                             PartCode = x.PartCode,
-                            PartName = _context.ItemMasters.Where(i => i.Itemcode == x.PartCode).Select(i => i.Itemname).FirstOrDefault(),
+                            // 29.12.2026 same name as the part list / Parts Stock Details (Itemdesc); Itemname only if no description
+                            PartName = _context.ItemMasters.Where(i => i.Itemcode == x.PartCode).Select(i => i.Itemdesc ?? i.Itemname).FirstOrDefault(),
                             SaleType = x.SaleType,
                             Qty = x.Qty,
                             Rate = x.Rate,
@@ -431,7 +458,7 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                             PartCode = x.PartCode,
                             PartName = _context.ItemMasters
                                 .Where(i => i.Itemcode == x.PartCode)
-                                .Select(i => i.Itemname)
+                                .Select(i => i.Itemdesc ?? i.Itemname)
                                 .FirstOrDefault(),
                             SaleType = x.SaleType,
                             Qty = x.Qty,
@@ -472,7 +499,9 @@ namespace DMS_BAPL_Data.Repositories.CounterBillRepo
                     .ToListAsync();
 
                 // Restore stock
-                foreach (var detail in details)
+                // 29.12.2026 one return per part: two lines of the same part both read the same last stock row (nothing is
+                // saved in between), so only one line's qty used to come back to Parts Stock Details
+                foreach (var detail in details.GroupBy(d => d.PartCode).Select(g => new { PartCode = g.Key, Qty = g.Sum(x => x.Qty) }))
                 {
                     await _partInventoryService.UpdateIncoming(
                         new PartsInventory

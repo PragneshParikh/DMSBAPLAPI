@@ -35,18 +35,30 @@ namespace DMS_BAPL_Api.Controllers
         /// Role Menu Rights shows only these; pages not listed offer View / Add / Edit / Delete / Print / Export.
         /// </summary>
         [HttpGet("action-catalog")]
-        public IActionResult ActionCatalog()
+        public async Task<IActionResult> ActionCatalog()
         {
+            await ScreenMap.EnsureAsync(HttpContext.RequestServices, HttpContext.RequestAborted);
+            var pages = MenuActionCatalog.Pages.Select(p => new
+            {
+                subMenuId = p.Key, path = p.Value.Path, mask = p.Value.Mask | MenuPermission.View | p.Value.ExtraMask,
+                // 25.12.2026 page-specific buttons with their own right
+                extras = (p.Value.Extras ?? Array.Empty<MenuExtraAction>()).Select(e => new { bit = e.Bit, label = e.Label })
+            }).ToList();
+            // 29.12.2026 a sub-screen offers the same actions / page buttons as its page
+            foreach (var s in ScreenMap.Screens)
+                if (MenuActionCatalog.Pages.TryGetValue(s.ParentId, out var pp))
+                    pages.Add(new
+                    {
+                        subMenuId = s.Id, path = s.Path, mask = pp.Mask | MenuPermission.View | pp.ExtraMask,
+                        extras = (pp.Extras ?? Array.Empty<MenuExtraAction>()).Select(e => new { bit = e.Bit, label = e.Label })
+                    });
             return Ok(new
             {
                 actions = MenuPermission.Actions.Select(a => new { bit = a.Bit, key = a.Key, label = a.Label }),
                 defaultMask = MenuPermission.Legacy | MenuPermission.Export,
-                pages = MenuActionCatalog.Pages.Select(p => new
-                {
-                    subMenuId = p.Key, path = p.Value.Path, mask = p.Value.Mask | MenuPermission.View | p.Value.ExtraMask,
-                    // 25.12.2026 page-specific buttons with their own right
-                    extras = (p.Value.Extras ?? Array.Empty<MenuExtraAction>()).Select(e => new { bit = e.Bit, label = e.Label })
-                })
+                pages,
+                // 29.12.2026 sub-screens with their own rights row: the app matches them to its routes by page + path
+                screens = ScreenMap.Screens.Select(s => new { subMenuId = s.Id, parentId = s.ParentId, path = s.Path })
             });
         }
 

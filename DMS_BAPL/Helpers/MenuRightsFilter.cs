@@ -78,6 +78,7 @@ namespace DMS_BAPL_Api.Security
                 await next(); return;
             }
 
+            await ScreenMap.EnsureAsync(http.RequestServices, http.RequestAborted);   // 29.12.2026 sub-screens use their page's actions
             var rights = await _resolver.GetAsync(http.User, http.RequestAborted);
             var perm = rights == null ? MenuPermission.All : rights.GetValueOrDefault(menuId);
             var needed = ad.MethodInfo.GetCustomAttributes(typeof(MenuActionAttribute), true).Cast<MenuActionAttribute>().FirstOrDefault()?.AnyOf

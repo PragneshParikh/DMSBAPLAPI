@@ -27,19 +27,56 @@ namespace DMS_BAPL_Api.Controllers
                        adminRoles.Contains(c.Value.Trim().ToLower())) == true;
         }
 
+        private async Task<(Guid? DealerId, bool IsValidDealer)> ResolveDealerAsync(string? dealerId)
+        {
+            if (string.IsNullOrWhiteSpace(dealerId))
+                return (null, false);
+
+            var value = dealerId.Trim();
+            if (Guid.TryParse(value, out var parsedGuid))
+                return parsedGuid == Guid.Empty ? (null, false) : (parsedGuid, true);
+
+            var dealerExists = await _context.DealerMasters
+                .AsNoTracking()
+                .AnyAsync(d => d.Compcode == value || d.Dealercode == value);
+
+            if (!dealerExists)
+                return (null, false);
+
+            var codeSuffix = value.StartsWith("CUS", StringComparison.OrdinalIgnoreCase)
+                ? value.Substring(3).TrimStart('0')
+                : value;
+
+            var resolvedGuid = await _context.B2BHistoricalRepairBillDocs
+                .AsNoTracking()
+                .Where(h => h.DealerId != Guid.Empty &&
+                    ((h.Location != null && h.Location.StartsWith(value)) ||
+                     (!string.IsNullOrEmpty(codeSuffix) && h.BillNumber.Contains("/" + codeSuffix + "/"))))
+                .Select(h => (Guid?)h.DealerId)
+                .FirstOrDefaultAsync();
+
+            return (resolvedGuid, true);
+        }
+
+
         [HttpGet("list")]
         public async Task<IActionResult> List(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? dealerId = null,
             [FromQuery] string? searchText = null,
             [FromQuery] int pageIndex = 1,
             [FromQuery] int pageSize = 100)
         {
             try
             {
-                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                var (resolvedDealerId, isValidDealer) = await ResolveDealerAsync(dealerId);
+
+                if (!IsAdmin() && !isValidDealer)
                     return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                if (!IsAdmin() && !resolvedDealerId.HasValue)
+                    return Ok(new { totalRecords = 0, pageIndex, pageSize, data = Array.Empty<object>() });
 
                 pageIndex = Math.Max(1, pageIndex);
                 pageSize = Math.Clamp(pageSize, 10, 500);
@@ -55,8 +92,8 @@ namespace DMS_BAPL_Api.Controllers
                     query = query.Where(h => h.BillDate >= from.Value);
                 if (to.HasValue)
                     query = query.Where(h => h.BillDate <= to.Value);
-                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
-                    query = query.Where(h => h.DealerId == dealerId.Value);
+                if (resolvedDealerId.HasValue && resolvedDealerId.Value != Guid.Empty)
+                    query = query.Where(h => h.DealerId == resolvedDealerId.Value);
 
                 if (!string.IsNullOrWhiteSpace(searchText))
                 {
@@ -178,13 +215,18 @@ namespace DMS_BAPL_Api.Controllers
         public async Task<IActionResult> ExportExcel(
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
-            [FromQuery] Guid? dealerId = null,
+            [FromQuery] string? dealerId = null,
             [FromQuery] string? searchText = null)
         {
             try
             {
-                if (!IsAdmin() && (!dealerId.HasValue || dealerId.Value == Guid.Empty))
+                var (resolvedDealerId, isValidDealer) = await ResolveDealerAsync(dealerId);
+
+                if (!IsAdmin() && !isValidDealer)
                     return StatusCode(StatusCodes.Status403Forbidden, new { message = "DealerId is required." });
+
+                if (!IsAdmin() && !resolvedDealerId.HasValue)
+                    return Ok(Array.Empty<object>());
 
                 DateOnly? from = fromDate.HasValue ? DateOnly.FromDateTime(fromDate.Value) : null;
                 DateOnly? to = toDate.HasValue ? DateOnly.FromDateTime(toDate.Value) : null;
@@ -197,8 +239,8 @@ namespace DMS_BAPL_Api.Controllers
                     docQuery = docQuery.Where(h => h.BillDate >= from.Value);
                 if (to.HasValue)
                     docQuery = docQuery.Where(h => h.BillDate <= to.Value);
-                if (dealerId.HasValue && dealerId.Value != Guid.Empty)
-                    docQuery = docQuery.Where(h => h.DealerId == dealerId.Value);
+                if (resolvedDealerId.HasValue && resolvedDealerId.Value != Guid.Empty)
+                    docQuery = docQuery.Where(h => h.DealerId == resolvedDealerId.Value);
 
                 if (!string.IsNullOrWhiteSpace(searchText))
                 {

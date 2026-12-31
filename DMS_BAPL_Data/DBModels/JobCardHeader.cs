@@ -57,6 +57,9 @@ public partial class JobCardHeader
 
     public string? InwardType { get; set; }
 
+    /// <summary>30.12.2026 B2B job card priority = B2BPriorityMaster.Id (docs/11_jobcard_priority.sql)</summary>
+    public int? Priority { get; set; }
+
     public bool? IsPdiSuccess { get; set; }
 
     public bool? IsMaterialTransfer { get; set; }

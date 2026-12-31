@@ -1089,7 +1089,9 @@ namespace DMS_BAPL_Api.Controllers
         private async Task<(string ResponseBody, ErpLineResponse? Parsed)> PostToErpAsync(ErpWarrantyClaimLineViewModel line)
         {
             var baseUrl = _configuration["ErpIntegration:BaseUrl"]
-                ?? "https://uatbaplai-cpapc4h7gvdkfxh4.centralindia-01.azurewebsites.net";
+                //?? "https://uatbaplai-cpapc4h7gvdkfxh4.centralindia-01.azurewebsites.net"
+               ?? "https://baplliveai.azurewebsites.net";
+
             var path = _configuration["ErpIntegration:WarrantyDataPath"] ?? "/api/UATWarrantyData";
             var requestUrl = $"{baseUrl.TrimEnd('/')}{path}";
 
