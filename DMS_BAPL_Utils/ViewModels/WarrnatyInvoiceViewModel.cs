@@ -39,6 +39,7 @@ namespace DMS_BAPL_Utils.ViewModels
 
         public List<OrderApprovalViewModel> OrderApprovals { get; set; } = new();
         public List<WarrantyOrderSummaryViewModel> Orders { get; set; } = new();
+        public List<int> SelectedGridDetailIds { get; set; } = new();
     }
 
     public class OrderApprovalViewModel
