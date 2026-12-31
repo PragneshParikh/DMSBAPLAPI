@@ -374,12 +374,13 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 {
                     // ===================== PDI =====================
                     // 30.12.2026 PDI = a vehicle in the dealer's stock (Vehicle Stock Report): lot-inspected, of this dealer,
-                    // with NO invoiced sale bill ("Available" or "Allocated"). locationCode (a dealer employee): only the
+                    // with NO invoiced sale bill ("Available" or "Allocated") and no sale date on the chassis record
+                    // (31.12.2026: a vehicle sold before the DMS / imported sale is not stock either). locationCode (a dealer employee): only the
                     // vehicles now at his location (ChassisDetails.LocationCode, moved by Vehicle Stock Transfer).
                     // Customer Details = the dealer's own ledger; no sale date.
                     var pdiLoc = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim().ToUpper();
                     List<string>? pdiMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
-                        .Where(v => !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
+                        .Where(v => v.SaleDate == null && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
                                         && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
                                  && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
                                  && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
@@ -425,7 +426,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         from o in oGroup.DefaultIfEmpty()
 
                         where h.IsLotInspected == true
-                           && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
+                           && v.SaleDate == null && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
                                         && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
                            && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
                            && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
