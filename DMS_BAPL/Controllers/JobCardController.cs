@@ -122,7 +122,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(PagedResponse<object>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<IActionResult> GetAllInspectedChassis(string dealerCode, int jobTypeId, [FromQuery] bool useServiceHistoryVehicle = false, [FromQuery] string? term = null)
+        public async Task<IActionResult> GetAllInspectedChassis(string dealerCode, int jobTypeId, [FromQuery] bool useServiceHistoryVehicle = false, [FromQuery] string? term = null, [FromQuery] string? locationCode = null)
         {
             try
             {
@@ -133,7 +133,8 @@ namespace DMS_BAPL_Api.Controllers
                 // 24.12.2026 term = typed text (3+ characters): only matching chassis / reg nos, answered quickly
                 DMS_BAPL_Data.Helpers.ChassisSearchTiming.Start();
                 var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle,
-                    string.IsNullOrWhiteSpace(term) || term.Trim().Length < 2 ? null : term);   // 24.12.2026 from 2 characters
+                    string.IsNullOrWhiteSpace(term) || term.Trim().Length < 2 ? null : term,   // 24.12.2026 from 2 characters
+                    string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim());    // 30.12.2026 PDI: employee's location
                 // 28.12.2026 step timings (F12 > Network > this request > Timing): shows which step is slow
                 var timing = DMS_BAPL_Data.Helpers.ChassisSearchTiming.Header();
                 if (timing != null)

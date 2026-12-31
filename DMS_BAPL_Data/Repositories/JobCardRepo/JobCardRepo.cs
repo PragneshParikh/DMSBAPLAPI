@@ -307,7 +307,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         // Method: GetAllInspectedLotChassisAsync
         // Method: GetAllInspectedLotChassisAsync
-        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null)
+        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null, string? locationCode = null)
         {
             try
             {
@@ -373,8 +373,15 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 if (jobTypeId == 1)
                 {
                     // ===================== PDI =====================
+                    // 30.12.2026 PDI = a vehicle in the dealer's stock (Vehicle Stock Report): lot-inspected, of this dealer,
+                    // with NO invoiced sale bill ("Available" or "Allocated"). locationCode (a dealer employee): only the
+                    // vehicles now at his location (ChassisDetails.LocationCode, moved by Vehicle Stock Transfer).
+                    // Customer Details = the dealer's own ledger; no sale date.
+                    var pdiLoc = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim().ToUpper();
                     List<string>? pdiMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
-                        .Where(v => v.SaleDate == null
+                        .Where(v => !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
+                                        && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
+                                 && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
                                  && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
                                  && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)) || regChassis.Contains(v.ChassisNo)))
                         .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
@@ -418,7 +425,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         from o in oGroup.DefaultIfEmpty()
 
                         where h.IsLotInspected == true
-                           && v.SaleDate == null
+                           && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
+                                        && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
+                           && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
                            && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
                            && (pdiMatch == null || pdiMatch.Contains(v.ChassisNo))
 
@@ -427,13 +436,14 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             InvoiceNo = h.InvoiceNo,
                             ChassisNumber = v.ChassisNo,
 
-                            CustomerLedgerId = currentCustomer != null ? currentCustomer.Id : dealerLg != null ? dealerLg.Id : 0,
-                            CustomerName = currentCustomer != null ? currentCustomer.LedgerName : dealerLg != null ? dealerLg.LedgerName : null,
-                            CustomerMobile = currentCustomer != null ? currentCustomer.MobileNumber : dealerLg != null ? dealerLg.MobileNumber : null,
+                            // 30.12.2026 PDI: the dealer's own ledger (vehicle not sold)
+                            CustomerLedgerId = dealerLg != null ? dealerLg.Id : 0,
+                            CustomerName = dealerLg != null ? dealerLg.LedgerName : null,
+                            CustomerMobile = dealerLg != null ? dealerLg.MobileNumber : null,
                             InwardType = h.InwardType,
                             VehiclePrevkms = existingjobCard != null ? existingjobCard.Vehiclekms : null,
 
-                            SaleDate = v != null ? v.SaleDate : null,
+                            SaleDate = null,   // 30.12.2026 PDI: not sold yet
 
                             ModelName = (i != null && !string.IsNullOrWhiteSpace(i.Itemname))
                                 ? i.Itemname.Trim()
@@ -1577,6 +1587,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             AirpressurefrontTyre = x.jh.AirpressurefrontTyre,
                             IsPdiSuccess = x.jh.IsPdiSuccess,
                             Observation = x.jh.Observation,
+                            Priority = x.jh.Priority,   // 30.12.2026
                             SupervisorComment = x.jh.SupervisorComment,
                             IsDelete = x.jh.IsDelete,
                             CreatedDate = x.jh.CreatedDate,
@@ -1824,6 +1835,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     AirpressurefrontTyre = jobCardDetails.JobCardHeader.AirpressurefrontTyre,
                     Observation = jobCardDetails.JobCardHeader.Observation,
                     SupervisorComment = jobCardDetails.JobCardHeader.SupervisorComment,
+                    Priority = jobCardDetails.JobCardHeader.Priority,   // 30.12.2026 B2B priority
                     IsPdiSuccess = jobCardDetails.JobCardHeader.IsPdiSuccess,
                     CreationSource = jobCardDetails.JobCardHeader.CreationSource ?? "Portal",
                     CreatedBy = userId,
@@ -2377,6 +2389,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 header.AirpressurefrontTyre = updateJobCardDetails.JobCardHeader.AirpressurefrontTyre;
                 header.Observation = updateJobCardDetails.JobCardHeader.Observation;
                 header.SupervisorComment = updateJobCardDetails.JobCardHeader.SupervisorComment;
+                header.Priority = updateJobCardDetails.JobCardHeader.Priority;   // 30.12.2026 B2B priority
                 header.IsPdiSuccess = updateJobCardDetails.JobCardHeader.IsPdiSuccess;
                 header.UpdateBy = updateJobCardDetails.JobCardHeader.CreatedBy;
                 header.UpdatedDate = DateTime.Now;
@@ -2938,6 +2951,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                     AirpressurefrontTyre = JCH.AirpressurefrontTyre,
                                     Observation = JCH.Observation,
                                     SupervisorComment = JCH.SupervisorComment,
+                                    Priority = JCH.Priority,   // 30.12.2026 B2B priority
                                     IsPdiSuccess = JCH.IsPdiSuccess,
                                     IsMaterialTransfer = JCH.IsMaterialTransfer,
                                     CreatedBy = JCH.CreatedBy,
@@ -3990,6 +4004,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 AirpressurefrontTyre = x.jh.AirpressurefrontTyre,
                                 IsPdiSuccess = x.jh.IsPdiSuccess,
                                 Observation = x.jh.Observation,
+                                Priority = x.jh.Priority,   // 30.12.2026
                                 SupervisorComment = x.jh.SupervisorComment,
 
                                 // CHANGED: both branches now require rb.IsDelete != true,
