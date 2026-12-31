@@ -104,51 +104,154 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
 
         //    return firstId.Value;
         //}
+        //public async Task<int> InsertWarrantyInvoice(WarrantyInvoiceViewModel model, string userId)
+        //{
+        //    var alreadyInvoiced = await _context.WarrantyInvoiceDetails
+        //        .Where(d => model.WarrantyOrderIds.Contains(d.WarrantyOrderHeaderId)
+        //                 && _context.WarrantyInvoices.Any(h => h.Id == d.WarrantyInvoiceHeaderId && h.IsActive))
+        //        .AnyAsync();
+        //    if (alreadyInvoiced)
+        //        throw new InvalidOperationException("One or more selected orders are already invoiced.");
+
+        //    var itemTypes = await _context.WarrantyOrderGridDetails
+        //        .Where(g => model.WarrantyOrderIds.Contains(g.WarrantyOrderHeaderId) && g.ItemType != null)
+        //        .Select(g => g.ItemType).Distinct().ToListAsync();
+
+        //    bool hasLabour = itemTypes.Contains("Labour");
+        //    bool hasPart = itemTypes.Contains("Part");
+
+        //    var existingNos = await _context.WarrantyInvoices
+        //        .Where(x => x.DealerCode == model.DealerCode && x.InvoicePrefix == model.InvoicePrefix)
+        //        .Select(x => x.InvoiceNo).ToListAsync();
+
+        //    int maxNo = 0;
+        //    foreach (var n in existingNos)
+        //        if (int.TryParse(n, out int v) && v > maxNo) maxNo = v;
+
+        //    int labourNo = (maxNo % 2 == 0) ? maxNo + 1 : maxNo + 2;
+        //    int? firstId = null;
+
+        //    if (hasLabour)
+        //    {
+        //        firstId = await InsertOneInvoice(model, userId, labourNo.ToString());
+        //        if (hasPart)
+        //            await InsertOneInvoice(model, userId, (labourNo + 1).ToString());
+        //    }
+        //    else if (hasPart)
+        //    {
+        //        int partNo = (maxNo % 2 == 0) ? maxNo + 2 : maxNo + 1;   // nehmi even
+        //        firstId = await InsertOneInvoice(model, userId, partNo.ToString());
+        //    }
+        //    else
+        //    {
+        //        firstId = await InsertOneInvoice(model, userId, labourNo.ToString());
+        //    }
+        //    return firstId.Value;
+        //}
+        //private async Task<int> InsertOneInvoice(WarrantyInvoiceViewModel model, string userId, string invoiceNo)
+        //{
+        //    var header = new WarrantyInvoice
+        //    {
+        //        DealerCode = model.DealerCode!,
+        //        DateFrom = model.DateFrom!.Value,
+        //        DateTo = model.DateTo!.Value,
+        //        BatchNo = model.BatchNo,
+        //        BatchDate = model.BatchDate,
+        //        InvoicePrefix = model.InvoicePrefix,
+        //        InvoiceNo = invoiceNo,
+        //        InvoiceDate = model.InvoiceDate,
+        //        ClaimType = model.ClaimType,
+        //        SupplierId = model.SupplierId,
+        //        IsApproved = model.IsApproved,
+        //        IsActive = true,
+        //        CreatedBy = userId,
+        //        CreatedDate = DateTime.Now
+        //    };
+
+        //    _context.WarrantyInvoices.Add(header);
+        //    await _context.SaveChangesAsync();
+
+        //    await InsertOrderLinksAndSnapshot(header.Id, model, userId);
+        //    return header.Id;
+        //}
+
+
+        // --- Insert ---------------------------------------------------------
         public async Task<int> InsertWarrantyInvoice(WarrantyInvoiceViewModel model, string userId)
         {
+            var orderIds = (model.WarrantyOrderIds ?? new List<int>())
+                .Distinct()
+                .ToList();
+
+            if (orderIds.Count == 0)
+                throw new InvalidOperationException("At least one Warranty Order must be selected.");
+
             var alreadyInvoiced = await _context.WarrantyInvoiceDetails
-                .Where(d => model.WarrantyOrderIds.Contains(d.WarrantyOrderHeaderId)
+                .Where(d => orderIds.Contains(d.WarrantyOrderHeaderId)
                          && _context.WarrantyInvoices.Any(h => h.Id == d.WarrantyInvoiceHeaderId && h.IsActive))
                 .AnyAsync();
+
             if (alreadyInvoiced)
                 throw new InvalidOperationException("One or more selected orders are already invoiced.");
 
-            var itemTypes = await _context.WarrantyOrderGridDetails
-                .Where(g => model.WarrantyOrderIds.Contains(g.WarrantyOrderHeaderId) && g.ItemType != null)
-                .Select(g => g.ItemType).Distinct().ToListAsync();
+            var selectedGridIds = (model.SelectedGridDetailIds ?? new List<int>())
+                .Distinct()
+                .ToList();
 
-            bool hasLabour = itemTypes.Contains("Labour");
-            bool hasPart = itemTypes.Contains("Part");
+            var gridQuery = _context.WarrantyOrderGridDetails
+                .Where(g => orderIds.Contains(g.WarrantyOrderHeaderId) && g.ItemType != null);
+
+            if (selectedGridIds.Count > 0)
+                gridQuery = gridQuery.Where(g => selectedGridIds.Contains(g.Id));
+
+            var itemTypes = await gridQuery
+                .Select(g => g.ItemType!)
+                .Distinct()
+                .ToListAsync();
+
+            bool hasLabour = itemTypes.Any(t => t.Trim().Equals("Labour", StringComparison.OrdinalIgnoreCase));
+            bool hasPart = itemTypes.Any(t => t.Trim().Equals("Part", StringComparison.OrdinalIgnoreCase));
 
             var existingNos = await _context.WarrantyInvoices
                 .Where(x => x.DealerCode == model.DealerCode && x.InvoicePrefix == model.InvoicePrefix)
-                .Select(x => x.InvoiceNo).ToListAsync();
+                .Select(x => x.InvoiceNo)
+                .ToListAsync();
 
             int maxNo = 0;
             foreach (var n in existingNos)
-                if (int.TryParse(n, out int v) && v > maxNo) maxNo = v;
+            {
+                if (int.TryParse(n, out int v) && v > maxNo)
+                    maxNo = v;
+            }
 
             int labourNo = (maxNo % 2 == 0) ? maxNo + 1 : maxNo + 2;
             int? firstId = null;
 
             if (hasLabour)
             {
-                firstId = await InsertOneInvoice(model, userId, labourNo.ToString());
+                firstId = await InsertOneInvoice(model, orderIds, selectedGridIds, userId, labourNo.ToString());
                 if (hasPart)
-                    await InsertOneInvoice(model, userId, (labourNo + 1).ToString());
+                    await InsertOneInvoice(model, orderIds, selectedGridIds, userId, (labourNo + 1).ToString());
             }
             else if (hasPart)
             {
-                int partNo = (maxNo % 2 == 0) ? maxNo + 2 : maxNo + 1;   // nehmi even
-                firstId = await InsertOneInvoice(model, userId, partNo.ToString());
+                int partNo = (maxNo % 2 == 0) ? maxNo + 2 : maxNo + 1; // नेहमी even
+                firstId = await InsertOneInvoice(model, orderIds, selectedGridIds, userId, partNo.ToString());
             }
             else
             {
-                firstId = await InsertOneInvoice(model, userId, labourNo.ToString());
+                firstId = await InsertOneInvoice(model, orderIds, selectedGridIds, userId, labourNo.ToString());
             }
-            return firstId.Value;
+
+            return firstId!.Value;
         }
-        private async Task<int> InsertOneInvoice(WarrantyInvoiceViewModel model, string userId, string invoiceNo)
+
+        private async Task<int> InsertOneInvoice(
+            WarrantyInvoiceViewModel model,
+            List<int> orderIds,
+            List<int> selectedGridIds,
+            string userId,
+            string invoiceNo)
         {
             var header = new WarrantyInvoice
             {
@@ -171,9 +274,117 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
             _context.WarrantyInvoices.Add(header);
             await _context.SaveChangesAsync();
 
-            await InsertOrderLinksAndSnapshot(header.Id, model, userId);
+            await InsertOrderLinksAndSnapshot(header.Id, model, orderIds, selectedGridIds, userId);
             return header.Id;
         }
+
+        // Shared by Insert and Update - creates the WarrantyInvoiceDetail link
+        // rows and snapshots each linked order's resolved data into
+        // WarrantyInvoiceGridDetail.
+        private async Task InsertOrderLinksAndSnapshot(
+            int invoiceHeaderId,
+            WarrantyInvoiceViewModel model,
+            string userId)
+        {
+            var orderIds = (model.WarrantyOrderIds ?? new List<int>()).Distinct().ToList();
+            var selectedGridIds = (model.SelectedGridDetailIds ?? new List<int>()).Distinct().ToList();
+            await InsertOrderLinksAndSnapshot(invoiceHeaderId, model, orderIds, selectedGridIds, userId);
+        }
+
+        private async Task InsertOrderLinksAndSnapshot(
+            int invoiceHeaderId,
+            WarrantyInvoiceViewModel model,
+            List<int> orderIds,
+            List<int> selectedGridIds,
+            string userId)
+        {
+            var approvalByOrderId = model.OrderApprovals?
+                .GroupBy(a => a.OrderId)
+                .ToDictionary(g => g.Key, g => g.Last().IsApproved)
+                ?? new Dictionary<int, bool>();
+
+            var selectedGridSet = selectedGridIds.ToHashSet();
+
+            var ordersWithSelectedLines = selectedGridSet.Count > 0
+                ? (await _context.WarrantyOrderGridDetails
+                    .Where(g => orderIds.Contains(g.WarrantyOrderHeaderId) && selectedGridSet.Contains(g.Id))
+                    .Select(g => g.WarrantyOrderHeaderId)
+                    .Distinct()
+                    .ToListAsync())
+                    .ToHashSet()
+                : new HashSet<int>();
+
+            foreach (var orderId in orderIds)
+            {
+                bool isApproved =
+                    (approvalByOrderId.TryGetValue(orderId, out var approved) && approved)
+                    || ordersWithSelectedLines.Contains(orderId);
+
+                _context.WarrantyInvoiceDetails.Add(new WarrantyInvoiceDetail
+                {
+                    WarrantyInvoiceHeaderId = invoiceHeaderId,
+                    WarrantyOrderHeaderId = orderId,
+                    IsApproved = isApproved,
+                    CreatedBy = userId,
+                    CreatedDate = DateTime.Now
+                });
+
+                await SnapshotOrderGridRow(invoiceHeaderId, orderId);
+            }
+
+            await _context.SaveChangesAsync();
+        }
+
+        private async Task SnapshotOrderGridRow(int invoiceHeaderId, int orderId)
+        {
+            var order = await _context.WarrantyOrders
+                .Include(o => o.WarrantyOrderDetails)
+                .FirstOrDefaultAsync(o => o.Id == orderId);
+
+            if (order == null)
+                return;
+
+            var locationName = !string.IsNullOrWhiteSpace(order.Location)
+                ? await _context.LocationMasters
+                    .Where(l => l.Loccode == order.Location)
+                    .Select(l => l.Locname)
+                    .FirstOrDefaultAsync()
+                : null;
+
+            var partyName = order.SupplierId > 0
+                ? await _context.LedgerMasters
+                    .Where(l => l.Id == order.SupplierId)
+                    .Select(l => l.LedgerName)
+                    .FirstOrDefaultAsync()
+                : null;
+
+            var totalAmount = await _context.WarrantyOrderGridDetails
+                .Where(g => g.WarrantyOrderHeaderId == orderId)
+                .SumAsync(g => (decimal?)g.TotalAmount) ?? 0;
+
+            var totalMrp = await _context.WarrantyOrderGridDetails
+                .Where(g => g.WarrantyOrderHeaderId == orderId)
+                .SumAsync(g => (decimal?)g.Mrp) ?? 0;
+
+            _context.WarrantyInvoiceGridDetails.Add(new WarrantyInvoiceGridDetail
+            {
+                WarrantyInvoiceHeaderId = invoiceHeaderId,
+                WarrantyOrderHeaderId = orderId,
+                OrderNo = order.OrderNo,
+                OrderDate = order.OrderDate,
+                BatchNo = order.BatchNo,
+                BatchDate = order.BatchDate,
+                Location = order.Location,
+                LocationName = locationName,
+                ClaimType = order.ClaimType,
+                SupplierId = order.SupplierId,
+                PartyName = partyName,
+                TotalClaims = order.WarrantyOrderDetails.Count,
+                TotalAmount = totalAmount,
+                TotalMrp = totalMrp
+            });
+        }
+
         // --- Update -----------------------------------------------------------
         // Wholesale-replaces WarrantyInvoiceDetail AND WarrantyInvoiceGridDetail,
         // same pattern as UpdateWarrantyOrder - simpler and less error-prone
@@ -248,77 +459,77 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
         // Shared by Insert and Update - creates the WarrantyInvoiceDetail link
         // rows and snapshots each linked order's resolved data into
         // WarrantyInvoiceGridDetail.
-        private async Task InsertOrderLinksAndSnapshot(int invoiceHeaderId, WarrantyInvoiceViewModel model, string userId)
-        {
-            var approvalByOrderId = model.OrderApprovals?.ToDictionary(a => a.OrderId, a => a.IsApproved)
-                ?? new Dictionary<int, bool>();
+        //private async Task InsertOrderLinksAndSnapshot(int invoiceHeaderId, WarrantyInvoiceViewModel model, string userId)
+        //{
+        //    var approvalByOrderId = model.OrderApprovals?.ToDictionary(a => a.OrderId, a => a.IsApproved)
+        //        ?? new Dictionary<int, bool>();
 
-            foreach (var orderId in model.WarrantyOrderIds)
-            {
-                var isApproved = approvalByOrderId.TryGetValue(orderId, out var approved) && approved;
+        //    foreach (var orderId in model.WarrantyOrderIds)
+        //    {
+        //        var isApproved = approvalByOrderId.TryGetValue(orderId, out var approved) && approved;
 
-                _context.WarrantyInvoiceDetails.Add(new WarrantyInvoiceDetail
-                {
-                    WarrantyInvoiceHeaderId = invoiceHeaderId,
-                    WarrantyOrderHeaderId = orderId,
-                    IsApproved = isApproved,
-                    CreatedBy = userId,
-                    CreatedDate = DateTime.Now
-                });
+        //        _context.WarrantyInvoiceDetails.Add(new WarrantyInvoiceDetail
+        //        {
+        //            WarrantyInvoiceHeaderId = invoiceHeaderId,
+        //            WarrantyOrderHeaderId = orderId,
+        //            IsApproved = isApproved,
+        //            CreatedBy = userId,
+        //            CreatedDate = DateTime.Now
+        //        });
 
-                await SnapshotOrderGridRow(invoiceHeaderId, orderId);
-            }
+        //        await SnapshotOrderGridRow(invoiceHeaderId, orderId);
+        //    }
 
-            await _context.SaveChangesAsync();
-        }
-        private async Task SnapshotOrderGridRow(int invoiceHeaderId, int orderId)
-        {
-            var order = await _context.WarrantyOrders
-                .Include(o => o.WarrantyOrderDetails)
-                .FirstOrDefaultAsync(o => o.Id == orderId);
+        //    await _context.SaveChangesAsync();
+        //}
+        //private async Task SnapshotOrderGridRow(int invoiceHeaderId, int orderId)
+        //{
+        //    var order = await _context.WarrantyOrders
+        //        .Include(o => o.WarrantyOrderDetails)
+        //        .FirstOrDefaultAsync(o => o.Id == orderId);
 
-            if (order == null)
-                return;
+        //    if (order == null)
+        //        return;
 
-            var locationName = !string.IsNullOrWhiteSpace(order.Location)
-                ? await _context.LocationMasters
-                    .Where(l => l.Loccode == order.Location)
-                    .Select(l => l.Locname)
-                    .FirstOrDefaultAsync()
-                : null;
-            var partyName = order.SupplierId > 0
-                ? await _context.LedgerMasters
-                    .Where(l => l.Id == order.SupplierId)
-                    .Select(l => l.LedgerName)
-                    .FirstOrDefaultAsync()
-                : null;
+        //    var locationName = !string.IsNullOrWhiteSpace(order.Location)
+        //        ? await _context.LocationMasters
+        //            .Where(l => l.Loccode == order.Location)
+        //            .Select(l => l.Locname)
+        //            .FirstOrDefaultAsync()
+        //        : null;
+        //    var partyName = order.SupplierId > 0
+        //        ? await _context.LedgerMasters
+        //            .Where(l => l.Id == order.SupplierId)
+        //            .Select(l => l.LedgerName)
+        //            .FirstOrDefaultAsync()
+        //        : null;
 
-            var totalAmount = await _context.WarrantyOrderGridDetails
-                .Where(g => g.WarrantyOrderHeaderId == orderId)
-                .SumAsync(g => (decimal?)g.TotalAmount) ?? 0;
+        //    var totalAmount = await _context.WarrantyOrderGridDetails
+        //        .Where(g => g.WarrantyOrderHeaderId == orderId)
+        //        .SumAsync(g => (decimal?)g.TotalAmount) ?? 0;
 
-            var totalMrp = await _context.WarrantyOrderGridDetails
-                .Where(g => g.WarrantyOrderHeaderId == orderId)
-                .SumAsync(g => (decimal?)g.Mrp) ?? 0;
+        //    var totalMrp = await _context.WarrantyOrderGridDetails
+        //        .Where(g => g.WarrantyOrderHeaderId == orderId)
+        //        .SumAsync(g => (decimal?)g.Mrp) ?? 0;
 
-            _context.WarrantyInvoiceGridDetails.Add(new WarrantyInvoiceGridDetail
-            {
-                WarrantyInvoiceHeaderId = invoiceHeaderId,
-                WarrantyOrderHeaderId = orderId,
-                OrderNo = order.OrderNo,
-                OrderDate = order.OrderDate,
-                BatchNo = order.BatchNo,
-                BatchDate = order.BatchDate,
-                Location = order.Location,
-                LocationName = locationName,
-                ClaimType = order.ClaimType,
-                SupplierId = order.SupplierId,
-                PartyName = partyName,
-                TotalClaims = order.WarrantyOrderDetails.Count,
-                TotalAmount = totalAmount,
-                TotalMrp = totalMrp
-            });
-        }
+        //    _context.WarrantyInvoiceGridDetails.Add(new WarrantyInvoiceGridDetail
+        //    {
+        //        WarrantyInvoiceHeaderId = invoiceHeaderId,
+        //        WarrantyOrderHeaderId = orderId,
+        //        OrderNo = order.OrderNo,
+        //        OrderDate = order.OrderDate,
+        //        BatchNo = order.BatchNo,
+        //        BatchDate = order.BatchDate,
+        //        Location = order.Location,
+        //        LocationName = locationName,
+        //        ClaimType = order.ClaimType,
+        //        SupplierId = order.SupplierId,
+        //        PartyName = partyName,
+        //        TotalClaims = order.WarrantyOrderDetails.Count,
+        //        TotalAmount = totalAmount,
+        //        TotalMrp = totalMrp
+        //    });
+        //}
 
 
         public async Task<bool> DeleteWarrantyInvoice(int id, string userId)
@@ -479,6 +690,7 @@ namespace DMS_BAPL_Data.Repositories.WarrantyInvoiceRepo
                             .Where(g => g.ItemType != null)
                             .Select(g => new WarrantyJCClaimDetailLineViewModel
                             {
+                                Id = g.Id,
                                 ItemType = g.ItemType,
                                 PartCode = g.PartCode,
                                 PartName = g.PartName,

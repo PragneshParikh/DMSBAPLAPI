@@ -564,7 +564,7 @@ namespace DMS_BAPL_Api.Controllers
             {
                 PoHeader = new ErpPoHeaderViewModel
                 {
-                    SupplierCode = "",   // reverted - send blank
+                    SupplierCode = "CUS0288",   // reverted - send blank
                     Ref_No = uniqueId.ToString(CultureInfo.InvariantCulture),
                     Remark = Truncate("Warranty order for item", 100),
                     Amount = headerAmount.ToString("0.00", CultureInfo.InvariantCulture),
