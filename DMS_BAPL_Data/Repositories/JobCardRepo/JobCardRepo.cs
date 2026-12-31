@@ -27,6 +27,185 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 {
     public class JobCardRepo : IJobCardRepo
     {
+        // ------------------------------------------------------------------------------------------------------------
+        // 31.12.2026 dbo.ServicehistoryNewDMS (merged Cogxim service history + JobCardScanner job cards) in the job card
+        // chassis search of every job type except PDI. Read with plain SQL (the table is not in the EF model); a missing
+        // table only skips this step.
+        // ------------------------------------------------------------------------------------------------------------
+        private sealed class ShNewRow
+        {
+            public int Id { get; set; }
+            public string? DealerCode { get; set; }
+            public string? JobNo { get; set; }
+            public DateTime? JobDate { get; set; }
+            public string? CompName { get; set; }
+            public string? Location { get; set; }
+            public string? Model { get; set; }
+            public string? RegNo { get; set; }
+            public string? EngineNo { get; set; }
+            public string? ChassisNo { get; set; }
+            public decimal? Kms { get; set; }
+            public string? BatterySerialNo1 { get; set; }
+            public string? PartyName { get; set; }
+            public string? MobileNumber { get; set; }
+            public string? Supervisor { get; set; }
+            public string? Technician { get; set; }
+            public DateTime? SaleDate { get; set; }
+            public string? JobStatus { get; set; }
+        }
+
+        private sealed class OpenJobRow
+        {
+            public string ChassisNo { get; set; } = "";
+            public string? Jobprefix { get; set; }
+            public int? JobNo { get; set; }
+            public string? DealerCode { get; set; }
+            public DateTime CreatedDate { get; set; }
+            public string? OpenedBy { get; set; }
+        }
+
+        private async Task MergeServiceHistoryNewDmsAsync(List<LotInspectionChassisVM> data, string? t, string? regKey,
+            bool isSuperAdmin, string? dealer, bool byChassisOnly = false, bool byRegOnly = false)
+        {
+            try
+            {
+                var known = data.Where(d => !string.IsNullOrWhiteSpace(d.ChassisNumber))
+                    .Select(d => d.ChassisNumber.Trim().ToUpper()).Distinct().ToList();
+                var knownJson = System.Text.Json.JsonSerializer.Serialize(known);
+                // 31.12.2026 speed: 2-3 characters match from the start ('p6%', index), 4+ anywhere; a Reg No of 2-3
+                // characters only when it starts with 2 letters (state code)
+                var any = t == null ? null : (t.Trim().Length < 4 ? t.Trim() + "%" : "%" + t.Trim() + "%");
+                var like = byRegOnly ? null : any;   // chassis pattern (null = no chassis match)
+                var regRaw = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || regKey!.Length >= 4
+                             || (!byRegOnly && (regKey.Length < 2 || !System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[A-Za-z]{2}"))) ? null : regKey + "%";
+                var regNorm = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || regKey!.Length < 4 ? null : "%" + regKey + "%";
+                var dlr = isSuperAdmin ? null : dealer;
+
+                // step 1: at most 60 matching chassis (typed text, this dealer) + the chassis already found;
+                // step 2: the latest history job of only those chassis
+                var rows = await _context.Database.SqlQuery<ShNewRow>($@"
+                    WITH c AS (
+                        SELECT CAST(value AS varchar(50)) AS ChassisNo FROM OPENJSON({knownJson})
+                        UNION
+                        SELECT TOP 60 x.ChassisNo FROM (
+                            SELECT DISTINCT s.ChassisNo FROM dbo.ServicehistoryNewDMS s
+                            WHERE {any} IS NOT NULL AND ({dlr} IS NULL OR s.DealerCode = {dlr})
+                              AND ( ({like} IS NOT NULL AND s.ChassisNo LIKE {like})
+                                 OR ({regRaw} IS NOT NULL AND s.RegNo LIKE {regRaw})
+                                 OR ({regNorm} IS NOT NULL AND REPLACE(REPLACE(s.RegNo, ' ', ''), '-', '') LIKE {regNorm}) )
+                        ) x ORDER BY x.ChassisNo
+                    ),
+                    m AS (
+                        SELECT s.Id, s.DealerCode, s.JobNo, CAST(s.JobDate AS datetime2) AS JobDate, s.CompName, s.Location,
+                               s.Model, s.RegNo, s.EngineNo, UPPER(LTRIM(RTRIM(s.ChassisNo))) AS ChassisNo,
+                               CAST(s.KMS AS decimal(18,2)) AS Kms, s.BatterySerialNo1, s.PartyName, s.MobileNumber,
+                               s.Supervisor, s.Technician, CAST(s.SaleDate AS datetime2) AS SaleDate, s.JobStatus,
+                               ROW_NUMBER() OVER (PARTITION BY s.ChassisNo ORDER BY s.JobDate DESC, s.Id DESC) AS rn
+                        FROM dbo.ServicehistoryNewDMS s
+                        WHERE s.ChassisNo IN (SELECT ChassisNo FROM c)
+                    )
+                    SELECT Id, DealerCode, JobNo, JobDate, CompName, Location, Model, RegNo, EngineNo, ChassisNo, Kms,
+                           BatterySerialNo1, PartyName, MobileNumber, Supervisor, Technician, SaleDate, JobStatus
+                    FROM m WHERE rn = 1").ToListAsync();
+
+                var hist = rows.Where(r => !string.IsNullOrWhiteSpace(r.ChassisNo))
+                    .GroupBy(r => r.ChassisNo!).ToDictionary(g => g.Key, g => g.First());
+
+                // vehicles only in the history: add them to the list
+                foreach (var h in hist.Values)
+                {
+                    if (known.Contains(h.ChassisNo!)) continue;
+                    known.Add(h.ChassisNo!);
+                    data.Add(new LotInspectionChassisVM
+                    {
+                        InvoiceNo = "",
+                        ChassisNumber = h.ChassisNo!,
+                        CustomerLedgerId = 0,
+                        CustomerName = h.PartyName,
+                        CustomerMobile = h.MobileNumber,
+                        ModelName = h.Model,
+                        RegisterNo = h.RegNo,
+                        SaleDate = h.SaleDate,
+                        MotorNo = h.EngineNo,
+                        BatteryNumber = h.BatterySerialNo1,
+                        VehiclePrevkms = h.Kms.HasValue ? (int)h.Kms.Value : null
+                    });
+                }
+
+                if (data.Count == 0) return;
+                var allChassis = data.Select(d => d.ChassisNumber.Trim().ToUpper()).Distinct().ToList();
+
+                // latest DMS job card of each chassis (km and customer)
+                var dmsLast = await (
+                        from jh in _context.JobCardHeaders.AsNoTracking()
+                        join jc in _context.JobCardCustomers.AsNoTracking() on jh.Id equals jc.JobCardHeaderId
+                        where jh.IsDelete != true && jh.Chassisno != null && allChassis.Contains(jh.Chassisno)
+                        select new { Chassis = jh.Chassisno!, jh.Id, jh.CreatedDate, jh.Vehiclekms, jc.CustomerName, jc.CustomerMobile, jc.CustomerLedgerId })
+                    .ToListAsync();
+                var dmsByChassis = dmsLast.GroupBy(x => x.Chassis.Trim().ToUpper())
+                    .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.CreatedDate).ThenByDescending(x => x.Id).First());
+
+                // open DMS job card: no billed Repair Bill and no Material Transfer (same rule as the save check)
+                var open = await _context.Database.SqlQuery<OpenJobRow>($@"
+                    SELECT UPPER(LTRIM(RTRIM(j.Chassisno))) AS ChassisNo, j.Jobprefix, j.JobNo, j.DealerCode, j.CreatedDate,
+                           COALESCE(u.UserName, u.Email, j.CreatedBy) AS OpenedBy
+                    FROM dbo.JobCardHeader j
+                    LEFT JOIN dbo.AspNetUsers u ON u.Id = j.CreatedBy
+                    WHERE ISNULL(j.IsDelete, 0) = 0 AND ISNULL(j.IsMaterialTransfer, 0) = 0
+                      AND j.Chassisno IN (SELECT CAST(value AS varchar(50)) FROM OPENJSON({System.Text.Json.JsonSerializer.Serialize(allChassis)}))
+                      AND NOT EXISTS (SELECT 1 FROM dbo.RepairBillHeader r WHERE r.JobId = j.Id AND ISNULL(r.IsDelete, 0) = 0 AND r.RepairbillStatus = 'Billed')").ToListAsync();
+                var openByChassis = open.GroupBy(o => o.ChassisNo).ToDictionary(g => g.Key, g => g.OrderByDescending(o => o.CreatedDate).First());
+
+                foreach (var d in data)
+                {
+                    var key = d.ChassisNumber.Trim().ToUpper();
+                    hist.TryGetValue(key, out var h);
+                    dmsByChassis.TryGetValue(key, out var dj);
+
+                    // last km = highest of the latest DMS job card and the latest history job
+                    var hk = h?.Kms.HasValue == true ? (int?)h.Kms!.Value : null;
+                    var best = new[] { d.VehiclePrevkms, dj?.Vehiclekms, hk }.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(-1).Max();
+                    d.VehiclePrevkms = best >= 0 ? best : null;
+
+                    // last customer = customer of the latest job (DMS job card or history)
+                    var dmsDate = dj?.CreatedDate;
+                    var histDate = h?.JobDate;
+                    if (dj != null && (histDate == null || dmsDate >= histDate))
+                    {
+                        d.LastJobPartyName = dj.CustomerName; d.LastJobMobile = dj.CustomerMobile;
+                        d.LastJobLedgerId = dj.CustomerLedgerId; d.LastJobDate = dmsDate; d.LastJobSource = "DMS";
+                    }
+                    else if (h != null && !string.IsNullOrWhiteSpace(h.PartyName))
+                    {
+                        d.LastJobPartyName = h.PartyName; d.LastJobMobile = h.MobileNumber;
+                        d.LastJobLedgerId = null; d.LastJobDate = histDate; d.LastJobSource = "History";
+                    }
+
+                    // open job card: DMS (blocks a new one) or a history job not closed (warning)
+                    if (openByChassis.TryGetValue(key, out var o))
+                    {
+                        d.OpenJobCardNo = $"{o.Jobprefix}{o.JobNo}";
+                        d.OpenJobOpenedBy = o.OpenedBy;
+                        d.OpenJobDate = o.CreatedDate;
+                        d.OpenJobDealer = o.DealerCode;
+                        d.OpenJobInDms = true;
+                    }
+                    else if (h != null && !string.IsNullOrWhiteSpace(h.JobStatus) && !h.JobStatus.Trim().Equals("Closed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        d.OpenJobCardNo = h.JobNo;
+                        d.OpenJobOpenedBy = string.Join(" / ", new[] { h.Supervisor, h.Technician }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                        d.OpenJobDate = h.JobDate;
+                        d.OpenJobDealer = string.IsNullOrWhiteSpace(h.Location) ? h.CompName ?? h.DealerCode : h.Location;
+                        d.OpenJobInDms = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"ServicehistoryNewDMS merge skipped: {ex.Message} | {ex.InnerException?.Message}");
+            }
+        }
+
         private readonly BapldmsvadContext _context;
         private readonly JobCardScannerDbContext _jobCardScannerContext;
 
@@ -307,7 +486,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         // Method: GetAllInspectedLotChassisAsync
         // Method: GetAllInspectedLotChassisAsync
-        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null, string? locationCode = null)
+        public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null, string? locationCode = null, string? searchBy = null)
         {
             try
             {
@@ -329,10 +508,24 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // 29.12.2026 the chassis box also finds a vehicle by its Reg No (spaces / dashes ignored: "MH12AB1234" finds
                 // "MH 12 AB 1234"): chassis numbers whose registration (job cards, service history, chassis master) matches
                 var regKey = t == null ? null : t.Replace(" ", "").Replace("-", "");
+                // 31.12.2026 speed: a short text (2-3 characters) matches from the START only ("p6" -> 'p6%'), which SQL
+                // Server answers from the index; 4+ characters match anywhere. "%p6%" made it scan every table (1.7 min).
+                var chassisLike = t == null ? null : (t.Length < 4 ? t + "%" : "%" + t + "%");
+                bool startsOnly = t != null && t.Length < 4;
+                // 31.12.2026 Search Criteria on the job card: "chassis" = chassis numbers only, "reg" = Reg Nos only,
+                // empty = both (older callers). From 1 character.
+                var crit = (searchBy ?? "").Trim().ToLower();
+                bool byChassisOnly = crit == "chassis", byRegOnly = crit == "reg";
+                var chassisPat = byRegOnly ? null : chassisLike;   // LIKE NULL = no match
+                var regPat = byChassisOnly ? null : chassisLike;
+                // a Reg No starts with 2 letters (state code): "p6..." is a chassis, so no Reg No look-up for it
+                // (Search Criteria "Reg No.": always, from 1 character)
+                bool regPossible = regKey != null && !byChassisOnly
+                    && (byRegOnly || regKey.Length >= 4 || System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[A-Za-z]{2}"));
                 var regChassis = new List<string>();
                 // 29.12.2026 from 2 characters ("RJ" lists vehicles registered in Rajasthan); up to 3 characters the Reg No must
                 // START with the text, from 4 it may contain it (reg nos starting with it are listed first)
-                if (regKey != null && regKey.Length >= 2)
+                if (regKey != null && regKey.Length >= (byRegOnly ? 1 : 2) && regPossible)
                 {
                     // plain queries per table (no projected / conditional expressions) so SQL Server always gets a simple
                     // LIKE 'TN%' (or '%TN05%' from 4 characters) on REPLACE(REPLACE(reg,' ',''),'-','')
@@ -341,22 +534,22 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     try
                     {
                         var jc = _context.JobCardCustomers.AsNoTracking().Where(c => c.ChassisNo != null && c.RegisterNo != null);
-                        jc = starts ? jc.Where(c => c.RegisterNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                        jc = starts ? jc.Where(c => c.RegisterNo!.StartsWith(regKey))
                                     : jc.Where(c => c.RegisterNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
                         found.AddRange(await jc.Select(c => c.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
 
                         var sb = _context.VehicleSaleBillDetails.AsNoTracking().Where(d => d.ChassisNo != null && d.RegNo != null);
-                        sb = starts ? sb.Where(d => d.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                        sb = starts ? sb.Where(d => d.RegNo!.StartsWith(regKey))
                                     : sb.Where(d => d.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
                         found.AddRange(await sb.Select(d => d.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
 
                         var sh = _context.JobCardServiceHistories.AsNoTracking().Where(x => x.ChassisNo != null && x.RegNo != null);
-                        sh = starts ? sh.Where(x => x.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                        sh = starts ? sh.Where(x => x.RegNo!.StartsWith(regKey))
                                     : sh.Where(x => x.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
                         found.AddRange(await sh.Select(x => x.ChassisNo!).Take(ChassisMatchLimit).ToListAsync());
 
                         var cd = _context.ChassisDetails.AsNoTracking().Where(v => v.ChassisNo != null && v.RegNo != null);
-                        cd = starts ? cd.Where(v => v.RegNo!.Replace(" ", "").Replace("-", "").StartsWith(regKey))
+                        cd = starts ? cd.Where(v => v.RegNo!.StartsWith(regKey))
                                     : cd.Where(v => v.RegNo!.Replace(" ", "").Replace("-", "").Contains(regKey));
                         found.AddRange(await cd.Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync());
                     }
@@ -376,16 +569,17 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     // 30.12.2026 PDI = a vehicle in the dealer's stock (Vehicle Stock Report): lot-inspected, of this dealer,
                     // with NO invoiced sale bill ("Available" or "Allocated") and no sale date on the chassis record
                     // (31.12.2026: a vehicle sold before the DMS / imported sale is not stock either). locationCode (a dealer employee): only the
-                    // vehicles now at his location (ChassisDetails.LocationCode, moved by Vehicle Stock Transfer).
+                    // vehicles now at his location (ChassisDetails.LocationCode, moved by Vehicle Stock Transfer;
+                    // 31.12.2026 never transferred = the inward location VehicleInwards.LocCode, as the Vehicle Stock Report).
                     // Customer Details = the dealer's own ledger; no sale date.
                     var pdiLoc = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim().ToUpper();
                     List<string>? pdiMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
                         .Where(v => v.SaleDate == null && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
                                         && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
-                                 && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
+                                 && (pdiLoc == null || (v.LocationCode ?? _context.VehicleInwards.Where(vi => vi.ChasisNo == v.ChassisNo).OrderByDescending(vi => vi.Id).Select(vi => vi.LocCode).FirstOrDefault() ?? "").Trim().ToUpper() == pdiLoc)
                                  && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
-                                 && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)) || regChassis.Contains(v.ChassisNo)))
-                        .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
+                                 && (EF.Functions.Like(v.ChassisNo, chassisPat!) || (v.RegNo != null && EF.Functions.Like(v.RegNo, regPat!)) || regChassis.Contains(v.ChassisNo)))
+                        .OrderBy(v => startsOnly || v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
                         .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                     var data = await (
                         from h in _context.LotinspectionHeaders
@@ -428,7 +622,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         where h.IsLotInspected == true
                            && v.SaleDate == null && !_context.VehicleSaleBillDetails.Any(sd => sd.ChassisNo == v.ChassisNo
                                         && _context.VehicleSaleBillHeaders.Any(sh => sh.Id == sd.VehicleSaleBillId && !sh.IsDeleted && sh.Status == "Invoiced"))
-                           && (pdiLoc == null || (v.LocationCode != null && v.LocationCode.Trim().ToUpper() == pdiLoc))
+                           && (pdiLoc == null || (v.LocationCode ?? _context.VehicleInwards.Where(vi => vi.ChasisNo == v.ChassisNo).OrderByDescending(vi => vi.Id).Select(vi => vi.LocCode).FirstOrDefault() ?? "").Trim().ToUpper() == pdiLoc)
                            && (isSuperAdmin || (v.DealerId != null && v.DealerId.Trim().ToUpper() == normalizedDealerCode))
                            && (pdiMatch == null || pdiMatch.Contains(v.ChassisNo))
 
@@ -657,10 +851,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 where h.IsDeleted != true
                                    && (isSuperAdmin || (h.DealerCode != null && h.DealerCode.Trim().ToUpper() == normalizedDealerCode))
                                    && d.ChassisNo != null
-                                   && (d.ChassisNo.Contains(t) || (d.RegNo != null && d.RegNo.Contains(t)) || regChassis.Contains(d.ChassisNo))
+                                   && (EF.Functions.Like(d.ChassisNo, chassisPat!) || (d.RegNo != null && EF.Functions.Like(d.RegNo, regPat!)) || regChassis.Contains(d.ChassisNo))
                                 select d.ChassisNo!)
                             .Distinct()
-                            .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
+                            .OrderBy(c => startsOnly || c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
                             .Take(ChassisMatchLimit).ToListAsync();
                         DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("sale-match");
                         var rows = await (
@@ -772,8 +966,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         var statesList = await _context.States.AsNoTracking().ToListAsync();
 
                         List<string>? historyMatch = t == null ? null : await _context.ChassisDetails.AsNoTracking()
-                            .Where(v => v.ChassisNo != null && (v.ChassisNo.Contains(t) || (v.RegNo != null && v.RegNo.Contains(t)) || regChassis.Contains(v.ChassisNo)))
-                            .OrderBy(v => v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
+                            .Where(v => v.ChassisNo != null && (EF.Functions.Like(v.ChassisNo, chassisPat!) || (v.RegNo != null && EF.Functions.Like(v.RegNo, regPat!)) || regChassis.Contains(v.ChassisNo)))
+                            .OrderBy(v => startsOnly || v.ChassisNo.StartsWith(t) ? 0 : 1).ThenBy(v => v.ChassisNo)
                             .Select(v => v.ChassisNo).Take(ChassisMatchLimit).ToListAsync();
                         var serviceHistoryQuery =
                             from v in _context.ChassisDetails.AsNoTracking()
@@ -855,7 +1049,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
-                    if (t != null) dmsSalesQuery = dmsSalesQuery.Where(s => s.ChassisNo!.Contains(t) || regChassis.Contains(s.ChassisNo!));
+                    if (t != null) dmsSalesQuery = dmsSalesQuery.Where(s => EF.Functions.Like(s.ChassisNo!, chassisPat!) || regChassis.Contains(s.ChassisNo!));
 
                         if (!isSuperAdmin)
                         {
@@ -937,7 +1131,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     else if (t != null)
                     {
                         var dmsMatch = await dmsSalesQuery.Select(s => s.ChassisNo!).Distinct()
-                            .OrderBy(c => c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
+                            .OrderBy(c => startsOnly || c.StartsWith(t) ? 0 : 1).ThenBy(c => c)
                             .Take(ChassisMatchLimit).ToListAsync();
                         dmsSalesQuery = dmsSalesQuery.Where(s => dmsMatch.Contains(s.ChassisNo!));
                     }
@@ -1062,6 +1256,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         //        item.SaleDate.Value.Date.AddDays(nextSchedule.DaysFrom);
                         //    }
                         //}
+
+                        // 31.12.2026 every other job type (not PDI): also the vehicles of the merged service history
+                        // (dbo.ServicehistoryNewDMS = Cogxim service history + JobCardScanner job cards), last km and
+                        // last customer from the latest job (DMS job card or history), and an open job card warning
+                        await MergeServiceHistoryNewDmsAsync(data, t, regKey, isSuperAdmin, normalizedDealerCode, byChassisOnly, byRegOnly);
 
                         var chassisNos = data.Select(d => d.ChassisNumber).ToList();
 
@@ -1779,8 +1978,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     $"JobCard_{dealerCode}");
 
                 // 2. Existing open job card check — now race-free, we hold the lock
+                // 31.12.2026 a Material Transfer also closes the job card (not only a billed Repair Bill)
                 var openJobCardExists = await _context.JobCardHeaders
-                    .Where(j => j.Chassisno == chassisNo && j.IsDelete != true)
+                    .Where(j => j.Chassisno == chassisNo && j.IsDelete != true && j.IsMaterialTransfer != true)
                     .AnyAsync(j => !_context.RepairBillHeaders.Any(r =>
                         r.JobId == j.Id &&
                         r.IsDelete != true &&
