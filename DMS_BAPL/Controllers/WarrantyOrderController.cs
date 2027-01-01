@@ -370,6 +370,9 @@ namespace DMS_BAPL_Api.Controllers
                 if (!CanAccessDealer(order.DealerCode))
                     return NotFound($"Warranty Order with Id {request.OrderId} not found.");
 
+                if (string.IsNullOrWhiteSpace(order.DealerCode))
+                    return BadRequest("Dealer code is missing on this Warranty Order.");
+
                 // No Part rows
                 if (payload.PoLine == null ||
                     payload.PoLine.Count == 0)
@@ -564,7 +567,8 @@ namespace DMS_BAPL_Api.Controllers
             {
                 PoHeader = new ErpPoHeaderViewModel
                 {
-                    SupplierCode = "",   // reverted - send blank
+                    //SupplierCode = "",   // reverted - send blank
+                    SupplierCode = Truncate(order.DealerCode?.Trim(), 50),
                     Ref_No = uniqueId.ToString(CultureInfo.InvariantCulture),
                     Remark = Truncate("Warranty order for item", 100),
                     Amount = headerAmount.ToString("0.00", CultureInfo.InvariantCulture),
