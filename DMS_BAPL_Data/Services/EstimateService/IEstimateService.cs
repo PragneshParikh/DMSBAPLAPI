@@ -21,6 +21,9 @@ namespace DMS_BAPL_Data.Services.EstimateService
         Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults = 20);
         Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults = 20);
         Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState);
+        // 02.01.2027 labour only for the vehicle's model
+        Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName);
+        Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName);
         Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState);
 
         Task<byte[]?> DownloadEstimatePdfAsync(int id);

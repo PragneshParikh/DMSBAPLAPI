@@ -392,8 +392,44 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
             return (c, s, 0);
         }
 
-        public async Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState)
+        // ------------------------------------------------------------------------------------------------------------
+        // 02.01.2027 labour of the vehicle's MODEL only (Labour Rate Master model-wise Oemmodelname / part-wise ModelName).
+        // A labour row matches when every word of its model name is in the vehicle's OEM model name / short name /
+        // model ("RUV Max" matches "RUV 350 MAX Astro Blue Black", "RUV EX" does not). A row without a model name fits
+        // every model. Vehicle model unknown = no filter.
+        // ------------------------------------------------------------------------------------------------------------
+        private static HashSet<string> Words(string? v) =>
+            new((v ?? "").ToUpperInvariant().Split(new[] { ' ', '-', '_', '/', '(', ')', ',', '.' }, StringSplitOptions.RemoveEmptyEntries));
+
+        private async Task<Func<string?, bool>> ModelFilterAsync(int? oemModelId, string? modelName)
         {
+            var names = new List<string>();
+            if (!string.IsNullOrWhiteSpace(modelName)) names.Add(modelName);
+            if (oemModelId.HasValue && oemModelId.Value > 0)
+            {
+                var m = await _context.OemmodelMasters.AsNoTracking().Where(x => x.Id == oemModelId.Value)
+                    .Select(x => new { x.ModelName, x.ModelShortName }).FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(m?.ModelName)) names.Add(m!.ModelName!);
+                if (!string.IsNullOrWhiteSpace(m?.ModelShortName)) names.Add(m!.ModelShortName!);
+            }
+            if (names.Count == 0) return _ => true;
+            var vehicleWords = names.Select(Words).ToList();
+            return labourModel =>
+            {
+                var w = Words(labourModel);
+                return w.Count == 0 || vehicleWords.Any(v => w.All(v.Contains));
+            };
+        }
+
+        public Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState)
+            => SearchPartsAsync(query, maxResults, dealerCode, customerState, null, null);
+
+        public Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState)
+            => SearchLabourAsync(query, maxResults, dealerCode, customerState, null, null);
+
+        public async Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName)
+        {
+            var fitsModel = await ModelFilterAsync(oemModelId, modelName);
             var take = Math.Clamp(maxResults, 1, 200);
             var q = (query ?? "").Trim();
             var dc = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
@@ -414,17 +450,32 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
                 .Select(g => g.OrderByDescending(x => x.DealerCode != null).First())
                 .Take(take).ToList();
 
+            // 02.01.2027 linked labour = Labour Rate Master (part-wise) rows of the part, as before the Item Master
+            // change: ANY dealer's row counts (the dealer's own row wins) - the dealer filter dropped the links
             var codes = parts.Select(p => p.Itemcode.Trim()).ToList();
             var links = await _context.PartWiseLabourMasters.AsNoTracking()
-                .Where(x => x.IsActive != false && x.PartCode != null && codes.Contains(x.PartCode) && (x.DealerCode == null || x.DealerCode == dc))
-                .Select(x => new { x.PartCode, x.LabourCode, x.LabourName, x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.DealerCode })
+                .Where(x => x.IsActive != false && x.PartCode != null && x.LabourCode != null && codes.Contains(x.PartCode))
+                .Select(x => new { x.PartCode, x.LabourCode, x.LabourName, x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.DealerCode, x.Hsncode, x.ModelName })
                 .ToListAsync();
+            links = links.Where(l => fitsModel(l.ModelName)).ToList();   // 02.01.2027 vehicle's model only
 
             return parts.Select(p =>
             {
                 var g = Gst(p.Cgst, p.Sgst, p.Igst, inter);
-                var link = links.Where(l => string.Equals(l.PartCode?.Trim(), p.Itemcode.Trim(), StringComparison.OrdinalIgnoreCase))
-                                .OrderByDescending(l => l.DealerCode != null).FirstOrDefault();
+                var mine = links.Where(l => string.Equals(l.PartCode?.Trim(), p.Itemcode.Trim(), StringComparison.OrdinalIgnoreCase))
+                                .OrderByDescending(l => dc != null && l.DealerCode == dc).ThenBy(l => string.IsNullOrEmpty(l.DealerCode) ? 0 : 1)
+                                .ToList();
+                var link = mine.FirstOrDefault();
+                var all = mine.GroupBy(l => l.LabourCode!.Trim(), StringComparer.OrdinalIgnoreCase).Select(gr => gr.First())
+                    .Select(l =>
+                    {
+                        var t = Gst(l.Cgst, l.Sgst, l.Igst, inter);
+                        return new LinkedLabourViewModel
+                        {
+                            LabourCode = l.LabourCode!.Trim(), LabourDescription = l.LabourName, Rate = l.LabourRate ?? 0,
+                            CgstPercent = t.Cgst, SgstPercent = t.Sgst, IgstPercent = t.Igst, HsnCode = l.Hsncode
+                        };
+                    }).ToList();
                 var lg = link == null ? (0m, 0m, 0m) : Gst(link.Cgst, link.Sgst, link.Igst, inter);
                 return new PartSearchResultViewModel
                 {
@@ -440,13 +491,15 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
                     LinkedLabourRate = link?.LabourRate,
                     LinkedLabourCgstPercent = link == null ? null : lg.Item1,
                     LinkedLabourSgstPercent = link == null ? null : lg.Item2,
-                    LinkedLabourIgstPercent = link == null ? null : lg.Item3
+                    LinkedLabourIgstPercent = link == null ? null : lg.Item3,
+                    LinkedLabours = all
                 };
             }).ToList();
         }
 
-        public async Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState)
+        public async Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName)
         {
+            var fitsModel = await ModelFilterAsync(oemModelId, modelName);
             var take = Math.Clamp(maxResults, 1, 200);
             var q = (query ?? "").Trim();
             var dc = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
@@ -456,16 +509,18 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
             if (!string.IsNullOrWhiteSpace(q))
                 model = model.Where(x => x.LabourCode!.Contains(q) || (x.LabourDescription != null && x.LabourDescription.Contains(q)));
             var modelRows = await model.OrderBy(x => x.LabourCode)
-                .Select(x => new { Code = x.LabourCode!, Name = x.LabourDescription, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode })
-                .Take(take).ToListAsync();
+                .Select(x => new { Code = x.LabourCode!, Name = x.LabourDescription, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode, Model = x.Oemmodelname })
+                .Take(take * 10).ToListAsync();
+            modelRows = modelRows.Where(x => fitsModel(x.Model)).Take(take).ToList();   // 02.01.2027 vehicle's model only
 
             var part = _context.PartWiseLabourMasters.AsNoTracking()
                 .Where(x => x.IsActive != false && x.LabourCode != null && (x.DealerCode == null || x.DealerCode == dc));
             if (!string.IsNullOrWhiteSpace(q))
                 part = part.Where(x => x.LabourCode!.Contains(q) || (x.LabourName != null && x.LabourName.Contains(q)));
             var partRows = await part.OrderBy(x => x.LabourCode)
-                .Select(x => new { Code = x.LabourCode!, Name = x.LabourName, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode })
-                .Take(take).ToListAsync();
+                .Select(x => new { Code = x.LabourCode!, Name = x.LabourName, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode, Model = x.ModelName })
+                .Take(take * 10).ToListAsync();
+            partRows = partRows.Where(x => fitsModel(x.Model)).Take(take).ToList();   // 02.01.2027 vehicle's model only
 
             var result = new List<LabourSearchResultViewModel>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

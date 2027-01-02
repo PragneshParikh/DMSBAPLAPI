@@ -23,6 +23,9 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
         // 01.01.2027 parts from the Spares Item Master, labour from the Labour Rate Master (model-wise + part-wise);
         // GST = CGST+SGST (same state) or IGST (other state) from the dealer's and customer's state
         Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState);
+        // 02.01.2027 labour only for the vehicle's model
+        Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName);
+        Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName);
         Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState);
 
         Task<EstimatePrintViewModel?> GetEstimatePrintDataAsync(int id);

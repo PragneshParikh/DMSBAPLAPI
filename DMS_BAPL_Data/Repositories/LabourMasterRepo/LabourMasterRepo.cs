@@ -674,8 +674,12 @@ namespace DMS_BAPL_Data.Repositories.LabourMasterRepo
                 .Select(ds => ds.State)
                 .FirstOrDefaultAsync();
 
-            
-            return await _context.LabourMasters
+            // 02.01.2027 Repair Bill labour list = Labour Rate Master for the vehicle's model: model-wise AND part-wise
+            // labour (part-wise codes like PLPVFMFM0001 were never in the list), only rows of this model (ModelMatch)
+            var fitsModel = DMS_BAPL_Data.Helpers.ModelMatch.Filter(
+                await DMS_BAPL_Data.Helpers.ModelMatch.VehicleNamesAsync(_context, oemmodelName, null));
+
+            var model = (await _context.LabourMasters
                 .Where(x => x.IsLabourActive == true)
                 .OrderBy(x => x.LabourCode)
                 .Select(x => new LabourRateDropDown
@@ -693,7 +697,39 @@ namespace DMS_BAPL_Data.Repositories.LabourMasterRepo
                     custState = custState,
                     DealerState = DealerState
                 })
-                .ToListAsync();
+                .ToListAsync())
+                .Where(x => fitsModel(x.OemModelName))
+                .ToList();
+
+            var partRows = DMS_BAPL_Data.Helpers.ModelMatch.PickPartLabour(
+                await _context.PartWiseLabourMasters.AsNoTracking()
+                    .Where(x => x.IsActive != false && x.LabourCode != null)
+                    .ToListAsync(),
+                fitsModel, null, dealerCode);
+            var seen = new HashSet<string>(model.Where(m => m.LabourCode != null).Select(m => m.LabourCode!.Trim()), StringComparer.OrdinalIgnoreCase);
+            var part = partRows
+                .GroupBy(x => x.LabourCode!.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Where(g => !seen.Contains(g.Key))
+                .Select(g => g.First())
+                .Select(x => new LabourRateDropDown
+                {
+                    LabourId = 0,
+                    PartWiseLabourId = x.Id,
+                    PartCode = x.PartCode,
+                    Source = "PART",
+                    LabourCode = x.LabourCode,
+                    LabourDescription = x.LabourName,
+                    LabourName = x.LabourName,
+                    LabourRate = x.LabourRate,
+                    LabourHsnCode = x.Hsncode,
+                    Cgst = x.Cgst,
+                    Sgst = x.Sgst,
+                    Igst = x.Igst,
+                    OemModelName = x.ModelName,
+                    custState = custState,
+                    DealerState = DealerState
+                });
+            return model.Concat(part).OrderBy(x => x.LabourCode).ToList();
         }
 
         public async Task<List<PartWiseLabourMasterRateViewModel>> GetLabourRateMasterExportDataAsync(

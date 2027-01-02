@@ -218,12 +218,13 @@ namespace DMS_BAPL_Api.Controllers
 
         [HttpGet("search-parts")]
         public async Task<IActionResult> SearchParts([FromQuery] string? query, [FromQuery] int maxResults = 20,
-            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null)
+            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null,
+            [FromQuery] int? oemModelId = null, [FromQuery] string? modelName = null)
         {
             try
             {
                 // 01.01.2027 Spares Item Master of this dealer; GST by dealer / customer state
-                var result = await _service.SearchPartsAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState);
+                var result = await _service.SearchPartsAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState, oemModelId, modelName);
                 return Ok(result);
             }
             catch (Exception ex)
@@ -234,12 +235,13 @@ namespace DMS_BAPL_Api.Controllers
 
         [HttpGet("search-labour")]
         public async Task<IActionResult> SearchLabour([FromQuery] string? query, [FromQuery] int maxResults = 20,
-            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null)
+            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null,
+            [FromQuery] int? oemModelId = null, [FromQuery] string? modelName = null)
         {
             try
             {
                 // 01.01.2027 Labour Rate Master (model-wise + part-wise); GST by dealer / customer state
-                var result = await _service.SearchLabourAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState);
+                var result = await _service.SearchLabourAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState, oemModelId, modelName);
                 return Ok(result);
             }
             catch (Exception ex)
