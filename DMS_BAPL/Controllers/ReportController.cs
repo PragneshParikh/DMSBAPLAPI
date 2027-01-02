@@ -1683,5 +1683,53 @@ namespace DMS_BAPL_Api.Controllers
                     "Unable to fetch stock adjustment report.");
             }
         }
+
+        [HttpPost("import-parts-stock-details")]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<IActionResult> ImportPartsStockDetails(
+        IFormFile file,
+        [FromQuery] string? dealerCode = null,
+        [FromQuery] string? locationCode = null)
+        {
+            try
+            {
+                string userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+                if (string.IsNullOrEmpty(userId))
+                    return Unauthorized("User not authorized");
+
+                if (file == null || file.Length == 0)
+                    return BadRequest(new { success = false, message = "Please select a valid Excel file." });
+
+                dealerCode = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
+                locationCode = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim();
+
+                bool isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
+                if (!isAdmin)
+                {
+                    string tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
+                    if (!string.IsNullOrEmpty(tokenDealerCode))
+                        dealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+
+                    string tokenLocationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                    string? liveLocationCode = await GetLiveLocationCodeAsync(tokenLocationCode);
+                    if (!string.IsNullOrEmpty(liveLocationCode))
+                        locationCode = liveLocationCode.Trim();
+                }
+
+                if (string.IsNullOrWhiteSpace(dealerCode))
+                    return BadRequest(new { success = false, message = "Dealer code is required." });
+
+                var result = await _reportService.ImportPartsStockDetailsExcelAsync(file, dealerCode, locationCode, userId);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error importing Parts Stock Details Excel");
+                return StatusCode(500, new { success = false, message = ex.Message });
+            }
+        }
     }
 }

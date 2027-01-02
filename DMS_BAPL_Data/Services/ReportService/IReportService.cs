@@ -100,6 +100,7 @@ namespace DMS_BAPL_Data.Services.ReportService
         Task<List<WarrantyRegisterViewModel>> GetWarrantyRegisterReportForExportAsync(WarrantyRegisterFilterModel filter);
 
         Task<List<StockAdjustmentReportViewModel>> GetStockAdjustmentReportAsync(DateTime fromDate, DateTime toDate, string? dealerCode, string? locationCode, string? locationDealerCode);
+        Task<object> ImportPartsStockDetailsExcelAsync(IFormFile file,string dealerCode,string? locationCode,string userId);
     }
 
     public class JobReportSummaryStats
