@@ -148,10 +148,16 @@ namespace DMS_BAPL_Api.Controllers
                     string.IsNullOrWhiteSpace(searchBy) ? null : searchBy.Trim());           // 31.12.2026 Search Criteria: chassis | reg
                 // 28.12.2026 step timings (F12 > Network > this request > Timing): shows which step is slow
                 var timing = DMS_BAPL_Data.Helpers.ChassisSearchTiming.Header();
+                var searchError = DMS_BAPL_Data.Helpers.ChassisSearchTiming.ErrorHeader();   // 02.01.2027
+                if (searchError != null)
+                {
+                    Response.Headers["X-Search-Error"] = searchError;
+                    _logger.LogError("Chassis search {JobType} term={Term} FAILED: {Error}", jobTypeId, term, searchError);
+                }
                 if (timing != null)
                 {
                     Response.Headers["Server-Timing"] = timing;
-                    Response.Headers["Access-Control-Expose-Headers"] = "Server-Timing";
+                    Response.Headers["Access-Control-Expose-Headers"] = "Server-Timing, X-Search-Error";
                     _logger.LogInformation("Chassis search {JobType} term={Term} rows={Rows}: {Timing}", jobTypeId, term, data?.Count, timing);
                 }
 

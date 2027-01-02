@@ -1033,6 +1033,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                   
                         // ===================== SALE / SERVICE (DMS_VehicleSales + VehicleSaleBill) =====================
+                        // 02.01.2027 each source on its own: an error in one (sale bills / imported sales / service counts)
+                        // no longer empties the whole chassis list; the reason goes to the console and the response header
+                        List<LotInspectionChassisVM> data = new();
+                        try {
                         List<string>? saleMatch = t == null ? null : await (
                                 from d in _context.VehicleSaleBillDetails.AsNoTracking()
                                 join h in _context.VehicleSaleBillHeaders.AsNoTracking() on d.VehicleSaleBillId equals h.Id
@@ -1138,10 +1142,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                             }
                         ).ToListAsync();
 
-                        var data = rows
+                        data = rows
                             .GroupBy(x => x.Vm.ChassisNumber)
                             .Select(g => g.OrderByDescending(x => x.BillId).First().Vm)
                             .ToList();
+                        } catch (Exception secEx) { DMS_BAPL_Data.Helpers.ChassisSearchTiming.Error("sale bills", secEx); }
 
                         var existingChassisSet = new HashSet<string>(
                             data.Where(x => !string.IsNullOrWhiteSpace(x.ChassisNumber))
@@ -1234,6 +1239,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     }
 
                     DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("sale-bills");
+                    try {
                     var dmsSalesQuery = _context.DmsVehicleSales
                             .AsNoTracking()
                             .Where(s => s.ChassisNo != null && s.ChassisNo.Trim() != "");
@@ -1415,6 +1421,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                                 data.Add(dmsItem);
                             }
                         }
+                    } catch (Exception secEx) { DMS_BAPL_Data.Helpers.ChassisSearchTiming.Error("imported sales", secEx); }
 
 
 
@@ -1453,6 +1460,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         var chassisNos = data.Select(d => d.ChassisNumber).ToList();
 
                     DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("imported-sales");
+                    try {
                     var serviceCounts = await (
                         from jh in _context.JobCardHeaders
                         join jc in _context.JobCardCustomers on jh.Id equals jc.JobCardHeaderId
@@ -1482,7 +1490,9 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }
                     }
 
+                    } catch (Exception secEx) { DMS_BAPL_Data.Helpers.ChassisSearchTiming.Error("service schedule", secEx); }
                     DMS_BAPL_Data.Helpers.ChassisSearchTiming.Mark("service-counts");
+                    try {
                     var warranties = await _context.OemmodelWarranties
                     .GroupBy(x => x.OemmodelId)
                     .Select(g => g.OrderByDescending(x => x.EffectiveDate).FirstOrDefault())
@@ -1511,6 +1521,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }
                     }
 
+                    } catch (Exception secEx) { DMS_BAPL_Data.Helpers.ChassisSearchTiming.Error("warranty", secEx); }
+
                     await ApplyLiveVehicleMasterAsync(data);   // 31.12.2026 Vehicle Info Update values
                     return data;
                 }
@@ -1519,6 +1531,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             {
                 // 29.12.2026 full error in the API console / log (it used to show only "No chassis found" on screen)
                 Console.WriteLine($"GetAllInspectedLotChassisAsync error (term '{term}', job type {jobTypeId}): {ex.Message} | {ex.InnerException?.Message}");
+                DMS_BAPL_Data.Helpers.ChassisSearchTiming.Error("chassis search", ex);
                 return new List<LotInspectionChassisVM>();
             }
         }
