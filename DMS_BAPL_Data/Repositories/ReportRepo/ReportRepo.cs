@@ -4637,6 +4637,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
 
                             GroupType = im.Grpidno == 1 ? "Parts" : "Vehicle",
                             OpeningBalance = ob.OpeningQty ?? 0,
+                          //  OpeningBalance = ob.OpeningQty ?? pi.BatchOpeningQty,
 
                             pi.VendorCode,
                             pi.DealerLocation,
@@ -6174,5 +6175,85 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
         //        message = $"Imported successfully ({updated} updated, {inserted} inserted)."
         //    };
         //}
+
+        private async Task UpsertOpeningBalanceAdjustmentAsync(
+    string dealerCode,
+    string locationCode,
+    string partCode,
+    string? description,
+    decimal rate,
+    int targetQty,
+    string userId)
+        {
+            var header = await _context.PartStockAdjustments
+                .Include(x => x.Details)
+                .FirstOrDefaultAsync(x =>
+                    x.DealerCode == dealerCode &&
+                    x.LocationCode == locationCode &&
+                    x.Remarks == "OPENING BALANCE");
+
+            var today = DateTime.Today;
+
+            if (header == null)
+            {
+                header = new PartStockAdjustment
+                {
+                    AdjustmentDate = today,
+                    PrefixNo = "OB-IMP",
+                    SrNo = 0,
+                    DealerCode = dealerCode,
+                    LocationCode = locationCode,
+                    Remarks = "OPENING BALANCE",
+                    Status = "Approved",
+                    CreatedBy = userId,
+                    CreatedDate = DateTime.Now,
+                    Details = new List<PartStockAdjustmentDetail>
+            {
+                new PartStockAdjustmentDetail
+                {
+                    PartNo = partCode,
+                    Description = description ?? partCode,
+                    RateStock = rate,
+                    CurrentStock = 0,
+                    UpdateStock = targetQty,
+                    UpQuantityStg = targetQty,
+                    FinalQty = targetQty,
+                    CreatedBy = userId,
+                    CreatedDate = DateTime.Now
+                }
+            }
+                };
+                _context.PartStockAdjustments.Add(header);
+                return;
+            }
+
+            var detail = header.Details.FirstOrDefault(d =>
+                string.Equals(d.PartNo, partCode, StringComparison.OrdinalIgnoreCase));
+
+            if (detail == null)
+            {
+                header.Details.Add(new PartStockAdjustmentDetail
+                {
+                    AdjustmentId = header.Id,
+                    PartNo = partCode,
+                    Description = description ?? partCode,
+                    RateStock = rate,
+                    CurrentStock = 0,
+                    UpdateStock = targetQty,
+                    UpQuantityStg = targetQty,
+                    FinalQty = targetQty,
+                    CreatedBy = userId,
+                    CreatedDate = DateTime.Now
+                });
+            }
+            else
+            {
+                detail.UpdateStock = targetQty;
+                detail.UpQuantityStg = targetQty;
+                detail.FinalQty = targetQty;
+            }
+
+            header.AdjustmentDate = today;
+        }
     }
 }

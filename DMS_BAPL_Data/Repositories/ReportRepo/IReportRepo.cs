@@ -97,7 +97,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
         Task<List<WarrantyRegisterViewModel>> GetWarrantyRegisterReportForExportAsync(WarrantyRegisterFilterModel filter);
 
         Task<List<StockAdjustmentReportViewModel>>GetStockAdjustmentReportAsync(DateTime fromDate, DateTime toDate,string? dealerCode, string? locationCode, string? locationDealerCode);
-        // Task<object> ImportPartsStockDetailsExcelAsync(IFormFile file,string dealerCode, string? locationCode,string userId);
+        //Task<object> ImportPartsStockDetailsExcelAsync(IFormFile file,string dealerCode, string? locationCode,string userId);
     }
 
 }

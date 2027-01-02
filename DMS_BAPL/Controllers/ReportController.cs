@@ -1706,18 +1706,28 @@ namespace DMS_BAPL_Api.Controllers
                 dealerCode = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
                 locationCode = string.IsNullOrWhiteSpace(locationCode) ? null : locationCode.Trim();
 
+                //bool isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
+                //if (!isAdmin)
+                //{
+                //    string tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
+                //    if (!string.IsNullOrEmpty(tokenDealerCode))
+                //        dealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+
+                //    string tokenLocationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
+                //    string? liveLocationCode = await GetLiveLocationCodeAsync(tokenLocationCode);
+                //    if (!string.IsNullOrEmpty(liveLocationCode))
+                //        locationCode = liveLocationCode.Trim();
+                //}
                 bool isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
                 if (!isAdmin)
-                {
-                    string tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
-                    if (!string.IsNullOrEmpty(tokenDealerCode))
-                        dealerCode = GetUserInfoFromToken.ScopeDealerCode(HttpContext, dealerCode);
+                    return StatusCode(StatusCodes.Status403Forbidden,
+                        new { success = false, message = "Only admin can import opening stock." });
 
-                    string tokenLocationCode = GetUserInfoFromToken.GetLocationCodeFromToken(HttpContext);
-                    string? liveLocationCode = await GetLiveLocationCodeAsync(tokenLocationCode);
-                    if (!string.IsNullOrEmpty(liveLocationCode))
-                        locationCode = liveLocationCode.Trim();
-                }
+                if (string.IsNullOrWhiteSpace(dealerCode))
+                    return BadRequest(new { success = false, message = "Dealer code is required." });
+
+                if (string.IsNullOrWhiteSpace(locationCode))
+                    return BadRequest(new { success = false, message = "Please select a Location before importing." });
 
                 if (string.IsNullOrWhiteSpace(dealerCode))
                     return BadRequest(new { success = false, message = "Dealer code is required." });
