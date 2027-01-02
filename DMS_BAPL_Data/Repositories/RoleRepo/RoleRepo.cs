@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Repositories.RoleRepo
@@ -17,9 +18,9 @@ namespace DMS_BAPL_Data.Repositories.RoleRepo
             _context = context;
         }
 
-        public async Task<IEnumerable<AspNetRole>> GetRoles()
+        public async Task<IEnumerable<AspNetRole>> GetRoles(CancellationToken cancellationToken)
         {
-            return await _context.AspNetRoles.ToListAsync();
+            return await _context.AspNetRoles.ToListAsync(cancellationToken);
         }
 
         public async Task AddRoleCategoryMapping(RoleCategoryMapping mapping)

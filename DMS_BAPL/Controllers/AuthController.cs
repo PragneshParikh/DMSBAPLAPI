@@ -818,7 +818,13 @@ namespace DMS_BAPL_Api.Controllers
                 var functionalRoles = roles
                                     .Where(r => !r.Equals("Employee", StringComparison.OrdinalIgnoreCase))
                                     .ToList();
-                var role = functionalRoles.FirstOrDefault() ?? roles.FirstOrDefault() ?? "";
+                var role = functionalRoles.FirstOrDefault(r => r.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase))
+                    ?? functionalRoles.FirstOrDefault(r =>
+                        r.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+                        r.Equals("Administrator", StringComparison.OrdinalIgnoreCase))
+                    ?? functionalRoles.FirstOrDefault()
+                    ?? roles.FirstOrDefault()
+                    ?? "";
                 var isEmployeeLogin = roles.Any(r => r.Equals("Employee", StringComparison.OrdinalIgnoreCase));
 
                 string dealerCode = null;
@@ -827,6 +833,7 @@ namespace DMS_BAPL_Api.Controllers
                 string mappedZones = null;
                 string employeeName = null;
                 string employeeDesignation = null;
+                string employeeDepartment = null;
                 var employeeRoles = new List<string>();
                 var employeeRoleIds = new List<string>();
                 EmployeeLoginInfo? loginInfo = null;
@@ -845,7 +852,8 @@ namespace DMS_BAPL_Api.Controllers
                     bgEmployeeCode = loginInfo.BgEmployeeCode;
                     mappedZones = loginInfo.MappedZones;
                     employeeName = loginInfo.DisplayName;
-                    employeeDesignation = loginInfo.IsDealerEmployee ? null : loginInfo.Designation;
+                    employeeDesignation = loginInfo.Designation;
+                    employeeDepartment = loginInfo.Department;
                     employeeRoles = loginInfo.Roles;
 
                     foreach (var employeeRole in functionalRoles)
@@ -866,8 +874,6 @@ namespace DMS_BAPL_Api.Controllers
                 var isMagnemiteDealerEmployee = isEmployeeLogin &&
                     loginInfo?.IsDealerEmployee == true &&
                     IsMagnemiteDealer(dealerInfo?.Compname);
-                if (isMagnemiteDealerEmployee)
-                    employeeDesignation = loginInfo?.Designation;
                 string? employeeLocationName = null;
                 string? employeeLocationDetails = null;
                 if (isMagnemiteDealerEmployee && !string.IsNullOrWhiteSpace(loginInfo?.LocationCode))
@@ -909,6 +915,7 @@ namespace DMS_BAPL_Api.Controllers
                     employeeRoles = employeeRoles,
                     employeeRoleIds = employeeRoleIds,
                     employeeDesignation = employeeDesignation,
+                    employeeDepartment = employeeDepartment,
                     lastLoginDate = isMagnemiteDealerEmployee ? user.LastLoginDate : previousLoginDate,
                     token = token,
                     role = role,
@@ -1321,6 +1328,7 @@ namespace DMS_BAPL_Api.Controllers
             string DisplayName,
             List<string> Roles,
             string? Designation,
+            string? Department,
             string? LocationCode,
             bool IsDealerEmployee,
             bool IsActive,
@@ -1333,7 +1341,7 @@ namespace DMS_BAPL_Api.Controllers
 
             if (string.IsNullOrWhiteSpace(normalizedEmail))
                 return new EmployeeLoginInfo(
-                    null, null, null, null, null, new List<string>(), null, null, false, false, Found: false);
+                    null, null, null, null, null, new List<string>(), null, null, null, false, false, Found: false);
 
             var bgEmployee = await _bgEmployeeMasterService.GetByEmail(normalizedEmail);
 
@@ -1345,6 +1353,12 @@ namespace DMS_BAPL_Api.Controllers
                                    (item.ApplicableTo == "BGEmployee" || item.ApplicableTo == "Both"))
                     .Select(item => item.DesignationName)
                     .FirstOrDefaultAsync();
+                var department = await _context.DepartmentMasters
+                    .AsNoTracking()
+                    .Where(item => item.DepartmentId == bgEmployee.Department)
+                    .Select(item => item.DepartmentName)
+                    .FirstOrDefaultAsync();
+                var dealerCodes = await GetManagedDealerCodesForEmployeeAsync(bgEmployee.Id);
 
                 var mappedRoles = await _context.BgEmployeeRoleMappings
                     .AsNoTracking()
@@ -1356,13 +1370,14 @@ namespace DMS_BAPL_Api.Controllers
                     .ToListAsync();
 
                 return new EmployeeLoginInfo(
-                    DealerCode: bgEmployee.DealerCode,
+                    DealerCode: dealerCodes,
                     EmployeeCode: bgEmployee.EmployeeCode,
                     BgEmployeeCode: bgEmployee.EmployeeCode,
                     MappedZones: bgEmployee.MappedZones,
                     DisplayName: $"{bgEmployee.FirstName} {bgEmployee.LastName}".Trim(),
                     Roles: mappedRoles,
                     Designation: designation,
+                    Department: department,
                     LocationCode: null,
                     IsDealerEmployee: false,
                     IsActive: bgEmployee.IsActive,
@@ -1400,6 +1415,7 @@ namespace DMS_BAPL_Api.Controllers
                     DisplayName: $"{employee.FirstName} {employee.LastName}".Trim(),
                     Roles: mappedRoles,
                     Designation: designation,
+                    Department: null,
                     LocationCode: employee.LocationCode,
                     IsDealerEmployee: true,
                     IsActive: employee.IsActive,
@@ -1408,7 +1424,60 @@ namespace DMS_BAPL_Api.Controllers
             }
 
             return new EmployeeLoginInfo(
-                null, null, null, null, null, new List<string>(), null, null, false, false, Found: false);
+                null, null, null, null, null, new List<string>(), null, null, null, false, false, Found: false);
+        }
+
+        private async Task<string> GetManagedDealerCodesForEmployeeAsync(int employeeId)
+        {
+            var employees = await _context.BgEmployeeMasters
+                .AsNoTracking()
+                .Where(employee => employee.IsActive)
+                .Select(employee => new
+                {
+                    employee.Id,
+                    employee.ReportingTo,
+                    employee.DealerCode
+                })
+                .ToListAsync();
+
+            var employeeById = employees.ToDictionary(employee => employee.Id);
+            var reportsByManager = employees
+                .Select(employee => new
+                {
+                    employee.Id,
+                    ManagerId = int.TryParse(employee.ReportingTo, out var managerId)
+                        ? managerId
+                        : (int?)null
+                })
+                .Where(employee => employee.ManagerId.HasValue)
+                .ToLookup(employee => employee.ManagerId!.Value);
+
+            var dealerCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<int> { employeeId };
+            var pending = new Queue<int>();
+            pending.Enqueue(employeeId);
+
+            while (pending.TryDequeue(out var currentId))
+            {
+                if (employeeById.TryGetValue(currentId, out var current))
+                {
+                    foreach (var code in (current.DealerCode ?? string.Empty)
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(value => value.Trim())
+                        .Where(value => value.Length > 0))
+                    {
+                        dealerCodes.Add(code);
+                    }
+                }
+
+                foreach (var report in reportsByManager[currentId])
+                {
+                    if (visited.Add(report.Id))
+                        pending.Enqueue(report.Id);
+                }
+            }
+
+            return string.Join(",", dealerCodes.OrderBy(code => code, StringComparer.OrdinalIgnoreCase));
         }
 
         /// <summary>

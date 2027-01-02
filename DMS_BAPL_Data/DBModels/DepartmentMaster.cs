@@ -13,6 +13,8 @@ public partial class DepartmentMaster
 
     public bool IsActive { get; set; }
 
+    public bool IsBgEmployeeApplicable { get; set; }
+
     public string? CreatedBy { get; set; }
 
     public DateTime CreatedDate { get; set; }

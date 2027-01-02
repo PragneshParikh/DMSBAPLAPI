@@ -1,6 +1,7 @@
 ﻿using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Utils.ViewModels;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
@@ -18,6 +19,9 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
         Task<IEnumerable<AssignedDealerInfo>> GetAssignedDealerCodes(int excludeEmployeeId);
         Task<IEnumerable<BgEmployeeRoleMapping>> GetRoleMappings(int employeeId);
         Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView();
+        Task<IReadOnlyList<BgEmployeeHierarchyEmployeeViewModel>?> GetReportingHierarchyForEmail(
+            string email,
+            CancellationToken cancellationToken);
 
         // ---- TSM ERP integration ----------------------------------
         Task<TsmEntryViewModel?> FetchTsmDetailsAsync(string tsmCode);

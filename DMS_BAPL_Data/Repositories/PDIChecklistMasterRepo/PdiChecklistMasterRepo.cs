@@ -101,39 +101,26 @@ namespace DMS_BAPL_Data.Repositories.PDIChecklistMasterRepo
 
         public async Task<List<PdiChecklistMasterViemModel>> GetPdiChecklistMasterList(string? pdicheckName)
         {
-            try
+            var query = _context.PdichecklistMasters
+                .Where(x => !x.IsTestData);
+
+            if (!string.IsNullOrWhiteSpace(pdicheckName))
             {
-                var query = _context.PdichecklistMasters
-                    .Where(x => !x.IsTestData);
-                
-
-                //  Search filter
-                if (!string.IsNullOrWhiteSpace(pdicheckName))
-                {
-                    query = query.Where(x => x.PdicheckName.Contains(pdicheckName) ||
+                query = query.Where(x => x.PdicheckName!.Contains(pdicheckName) ||
                     (x.OemModel != null && x.OemModel.ModelName.ToLower().Contains(pdicheckName.ToLower())));
-                }
+            }
 
-                //  Select projection
-                var result = await query
-                 
+            return await query
                 .OrderByDescending(x => x.CreatedDate)
                 .Select(pcm => new PdiChecklistMasterViemModel
                 {
                     Id = pcm.Id,
                     OemmodelId = pcm.OemModelId,
-                    OemModelName = pcm.OemModel.ModelName,
+                    OemModelName = pcm.OemModel == null ? null : pcm.OemModel.ModelName,
                     ChecklistName = pcm.PdicheckName,
                     IsActive = pcm.Isactive
                 })
                 .ToListAsync();
-
-                return result;
-            }
-            catch (Exception)
-            {
-                return new List<PdiChecklistMasterViemModel>();
-            }
         }
     }
 }

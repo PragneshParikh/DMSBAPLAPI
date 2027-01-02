@@ -187,13 +187,22 @@ namespace DMS_BAPL_Api.Controllers
             if (!isVerificationUser && !isDealer)
                 return Forbid();
 
-            if (isDealer && !isVerificationUser)
+            if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
             {
-                var ownDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext)?.Trim();
-                if (string.IsNullOrWhiteSpace(ownDealerCode))
+                var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                if (allowedDealerCodes.Count == 0)
                     return Forbid();
 
-                dealerCode = ownDealerCode;
+                var requestedDealerCodes = GetUserInfoFromToken.SplitCodes(dealerCode);
+                if (requestedDealerCodes.Any(code =>
+                        !allowedDealerCodes.Contains(code, StringComparer.OrdinalIgnoreCase)))
+                {
+                    return Forbid();
+                }
+
+                dealerCode = string.Join(",", requestedDealerCodes.Count > 0
+                    ? requestedDealerCodes
+                    : allowedDealerCodes);
             }
 
             if (fromDate.HasValue && toDate.HasValue && fromDate.Value.Date > toDate.Value.Date)
@@ -211,6 +220,10 @@ namespace DMS_BAPL_Api.Controllers
         {
             if (!IsFFIRVerificationUser())
                 return Forbid();
+
+            var (_, accessError) = await GetAccessibleFFIRAsync(id, ct);
+            if (accessError != null)
+                return accessError;
 
             var requestedStatus = request?.Status?.Trim();
             var status = string.Equals(requestedStatus, "Approved", StringComparison.OrdinalIgnoreCase)
@@ -250,9 +263,9 @@ namespace DMS_BAPL_Api.Controllers
             if (!IsFFIRVerificationUser())
                 return Forbid();
 
-            var ffir = await _ffirRepo.GetFFIRById(id);
-            if (ffir == null)
-                return NotFound(new { message = "FFIR not found." });
+            var (ffir, accessError) = await GetAccessibleFFIRAsync(id, ct);
+            if (accessError != null)
+                return accessError;
 
             try
             {
@@ -302,23 +315,10 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> GetFFIRById(int id)
         {
-            var result = await _ffirRepo.GetFFIRById(id);
-            if (result == null)
-                return NotFound();
-
-            if (result.B2BJobCardId is Guid b2bJobCardId)
-            {
-                try
-                {
-                    await _b2bJobCardService.GetAsync(
-                        GetB2BCaller(), b2bJobCardId, HttpContext.RequestAborted);
-                }
-                catch (B2BNotFoundException)
-                {
-                    return NotFound();
-                }
-            }
-            return Ok(result);
+            var (ffir, accessError) = await GetAccessibleFFIRAsync(id, HttpContext.RequestAborted);
+            if (accessError != null)
+                return accessError;
+            return Ok(ffir);
         }
 
         [HttpGet("GetFFIRPrintDetails/{id:int}")]
@@ -479,11 +479,24 @@ namespace DMS_BAPL_Api.Controllers
             if (ffir == null)
                 return (null, NotFound(new { message = "FFIR not found." }));
 
+            var isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
+            if (!isAdmin)
+            {
+                var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                if (allowedDealerCodes.Count == 0 ||
+                    !allowedDealerCodes.Contains(ffir.DealerCode?.Trim() ?? string.Empty,
+                        StringComparer.OrdinalIgnoreCase))
+                {
+                    return (null, NotFound(new { message = "FFIR not found." }));
+                }
+            }
+
             if (ffir.B2BJobCardId is Guid b2bJobCardId)
             {
+                var caller = GetB2BCaller();
                 try
                 {
-                    await _b2bJobCardService.GetAsync(GetB2BCaller(), b2bJobCardId, ct);
+                    await _b2bJobCardService.GetAsync(caller, b2bJobCardId, ct);
                 }
                 catch (B2BNotFoundException)
                 {
@@ -493,13 +506,6 @@ namespace DMS_BAPL_Api.Controllers
                 {
                     return (null, NotFound(new { message = "FFIR not found." }));
                 }
-            }
-            else if (!GetUserInfoFromToken.GetUserGroup(HttpContext) && !IsBGEmployee())
-            {
-                var ownDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext)?.Trim();
-                if (string.IsNullOrWhiteSpace(ownDealerCode)
-                    || !string.Equals(ownDealerCode, ffir.DealerCode?.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return (null, NotFound(new { message = "FFIR not found." }));
             }
 
             return (ffir, null);

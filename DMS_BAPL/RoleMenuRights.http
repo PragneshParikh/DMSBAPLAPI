@@ -1,0 +1,7 @@
+@baseUrl = http://localhost:5215
+@token = replace-with-access-token
+
+### Roles configured for Role Menu Rights
+GET {{baseUrl}}/api/role/menu-rights-roles
+Authorization: Bearer {{token}}
+Accept: application/json

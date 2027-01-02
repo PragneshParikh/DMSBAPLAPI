@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
+using DMS_BAPL_Data.Helpers;
 using Microsoft.EntityFrameworkCore;
 
 namespace DMS_BAPL_Data.JobCardScanner
@@ -17,7 +19,17 @@ namespace DMS_BAPL_Data.JobCardScanner
     /// </summary>
     public class JobCardScannerDbContext : DbContext
     {
-        public JobCardScannerDbContext(DbContextOptions<JobCardScannerDbContext> options) : base(options) { }
+        private readonly IDealerDataScope? _dealerDataScope;
+
+        public JobCardScannerDbContext(
+            DbContextOptions<JobCardScannerDbContext> options,
+            IDealerDataScope? dealerDataScope = null) : base(options)
+        {
+            _dealerDataScope = dealerDataScope;
+        }
+
+        private bool IsDealerScopeActive => _dealerDataScope?.IsRestricted == true;
+        private string[] DealerScopeCodes => _dealerDataScope?.DealerCodes.ToArray() ?? Array.Empty<string>();
 
         public DbSet<JcsDealer> Dealers => Set<JcsDealer>();
         public DbSet<JcsCustomer> Customers => Set<JcsCustomer>();
@@ -194,6 +206,36 @@ namespace DMS_BAPL_Data.JobCardScanner
                 e.ToTable("WorkshopLocations", "dbo");
                 e.HasNoKey();
             });
+
+            b.Entity<JcsDealer>().HasQueryFilter(dealer =>
+                !IsDealerScopeActive ||
+                (dealer.BaplDmsDealerCode != null && DealerScopeCodes.Contains(dealer.BaplDmsDealerCode)) ||
+                DealerScopeCodes.Contains(dealer.Code));
+            b.Entity<JcsCustomer>().HasQueryFilter(customer =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == customer.DealerId));
+            b.Entity<JcsVehicle>().HasQueryFilter(vehicle =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == vehicle.DealerId));
+            b.Entity<JcsJobCard>().HasQueryFilter(jobCard =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == jobCard.DealerId));
+            b.Entity<JcsCounter>().HasQueryFilter(counter =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == counter.DealerId));
+            b.Entity<JcsTechnician>().HasQueryFilter(technician =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == technician.DealerId));
+            b.Entity<JcsWorkshopLocation>().HasQueryFilter(location =>
+                !IsDealerScopeActive || Dealers.Any(dealer => dealer.Id == location.DealerId));
+            b.Entity<JcsUser>().HasQueryFilter(user =>
+                !IsDealerScopeActive ||
+                (user.DealerId.HasValue && Dealers.Any(dealer => dealer.Id == user.DealerId.Value)));
+            b.Entity<JcsWorkflowStage>().HasQueryFilter(stage =>
+                !IsDealerScopeActive ||
+                !stage.DealerId.HasValue ||
+                Dealers.Any(dealer => dealer.Id == stage.DealerId.Value));
+            b.Entity<JcsJobCardComplaint>().HasQueryFilter(complaint =>
+                !IsDealerScopeActive || JobCards.Any(jobCard => jobCard.Id == complaint.JobCardId));
+            b.Entity<JcsJobCardStageHistory>().HasQueryFilter(history =>
+                !IsDealerScopeActive || JobCards.Any(jobCard => jobCard.Id == history.JobCardId));
+            b.Entity<JcsJobCardPhoto>().HasQueryFilter(photo =>
+                !IsDealerScopeActive || JobCards.Any(jobCard => jobCard.Id == photo.JobCardId));
         }
     }
 

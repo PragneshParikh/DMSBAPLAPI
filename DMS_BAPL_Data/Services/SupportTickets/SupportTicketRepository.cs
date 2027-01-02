@@ -672,17 +672,21 @@ public sealed class SupportTicketRepository(
         var employees = await LoadHierarchyEmployeesAsync(matchingDepartmentId, null, cancellationToken);
         var mappedCommandos = employees
             .Where(employee =>
-                employee.HierarchyOrder == 0 &&
+                (employee.HierarchyOrder == 0 ||
+                 (departmentName == "SALES" && employee.HierarchyOrder == 1)) &&
                 ParseDealerCodes(employee.DealerCode).Contains(
                     ticket.DealerCode.Trim(), StringComparer.OrdinalIgnoreCase))
             .ToArray();
         var activeCommandos = mappedCommandos.Where(employee => employee.IsActive).ToArray();
-        var commandos = activeCommandos.Length == 1
-            ? activeCommandos
-            : activeCommandos.Length == 0 && mappedCommandos.Length == 1
-                ? mappedCommandos
-                : Array.Empty<HierarchyEmployee>();
-        if (commandos.Length != 1)
+        var candidateOwners = activeCommandos.Length > 0 ? activeCommandos : mappedCommandos;
+        var lowestOwnerLevel = candidateOwners.Length > 0
+            ? candidateOwners.Min(employee => employee.HierarchyOrder)
+            : int.MaxValue;
+        var commandos = candidateOwners
+            .Where(employee => employee.HierarchyOrder == lowestOwnerLevel)
+            .ToArray();
+        if (commandos.Length != 1 ||
+            (activeCommandos.Length == 0 && mappedCommandos.Length != 1))
         {
             if (mappedCommandos.Length > 1)
                 logger.LogWarning(
@@ -1244,15 +1248,20 @@ public sealed class SupportTicketRepository(
 
         var byId = employees.ToDictionary(employee => employee.Id);
         var dealerCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var frontline in employees.Where(employee => employee.IsActive && employee.HierarchyOrder == 0))
+        foreach (var mappedEmployee in employees.Where(employee =>
+                     employee.IsActive && !string.IsNullOrWhiteSpace(employee.DealerCode)))
         {
-            var current = frontline;
+            var mappedDealerCodes = ParseDealerCodes(mappedEmployee.DealerCode);
+            if (mappedDealerCodes.Length == 0)
+                continue;
+
+            var current = mappedEmployee;
             var visited = new HashSet<int> { current.Id };
             for (var depth = 0; depth < 6; depth++)
             {
                 if (employeeIds.Contains(current.Id))
                 {
-                    foreach (var code in ParseDealerCodes(frontline.DealerCode))
+                    foreach (var code in mappedDealerCodes)
                         dealerCodes.Add(code);
                     break;
                 }

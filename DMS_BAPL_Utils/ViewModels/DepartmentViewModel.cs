@@ -12,6 +12,7 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? Abbreviation { get; set; }          // was: string ... = null!
         public string DepartmentName { get; set; } = null!;
         public bool IsActive { get; set; }
+        public bool IsBgEmployeeApplicable { get; set; }
         public string? CreatedBy { get; set; }
         public DateTime CreatedDate { get; set; }
         public string? ModifiedBy { get; set; }

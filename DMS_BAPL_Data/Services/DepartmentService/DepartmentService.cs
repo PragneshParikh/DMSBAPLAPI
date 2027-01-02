@@ -24,8 +24,10 @@ namespace DMS_BAPL_Data.Services.DepartmentService
         {
             var entity = new DepartmentMaster
             {
+                Abbreviation = departmentViewModel.Abbreviation,
                 DepartmentName = departmentViewModel.DepartmentName,
                 IsActive = departmentViewModel.IsActive,
+                IsBgEmployeeApplicable = departmentViewModel.IsBgEmployeeApplicable,
                 CreatedBy = departmentViewModel.CreatedBy,
                 CreatedDate = departmentViewModel.CreatedDate,
             };
@@ -39,6 +41,7 @@ namespace DMS_BAPL_Data.Services.DepartmentService
                 Abbreviation = departmentViewModel.Abbreviation,
                 DepartmentName = departmentViewModel.DepartmentName,
                 IsActive = departmentViewModel.IsActive,
+                IsBgEmployeeApplicable = departmentViewModel.IsBgEmployeeApplicable,
                 CreatedBy = departmentViewModel.CreatedBy,
                 CreatedDate = departmentViewModel.CreatedDate,
                 ModifiedBy = departmentViewModel.ModifiedBy,

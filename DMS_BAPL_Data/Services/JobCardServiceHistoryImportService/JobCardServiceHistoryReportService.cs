@@ -1,4 +1,5 @@
 using DMS_BAPL_Utils.ViewModels;
+using DMS_BAPL_Utils.Helpers;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
@@ -98,14 +99,26 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
                 .OrderByDescending(x => x.Jobs).ThenByDescending(x => x.Last)
                 .Select(x => x.Reg).FirstOrDefault();
 
+        private static string AddDealerFilter(string? dealerCodes, string column, List<SqlParameter> parameters)
+        {
+            var codes = GetUserInfoFromToken.SplitCodes(dealerCodes);
+            if (codes.Count == 0)
+                return string.Empty;
+
+            var names = new string[codes.Count];
+            for (var i = 0; i < codes.Count; i++)
+            {
+                names[i] = $"@dealer{i}";
+                parameters.Add(new SqlParameter(names[i], SqlDbType.NVarChar, 20) { Value = codes[i] });
+            }
+
+            return $" AND {column} IN ({string.Join(", ", names)})";
+        }
+
         private static (string Where, List<SqlParameter> Ps) ServiceHistoryFilter(JcshServiceHistoryQuery q)
         {
-            var dealerFilter = string.IsNullOrWhiteSpace(q.DealerCode)
-                ? string.Empty
-                : " AND DealerCode = @dealer";
             var ps = new List<SqlParameter>();
-            if (!string.IsNullOrWhiteSpace(q.DealerCode))
-                ps.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = q.DealerCode.Trim() });
+            var dealerFilter = AddDealerFilter(q.DealerCode, "DealerCode", ps);
 
             if (q.Exact)
             {
@@ -132,11 +145,7 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
                 new("@to", SqlDbType.Date) { Value = q.ToDate.Value.Date }
             };
             var where = "WHERE JobDate >= @from AND JobDate <= @to";
-            if (!string.IsNullOrWhiteSpace(q.DealerCode))
-            {
-                where += " AND DealerCode = @dealer";
-                ps.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = q.DealerCode.Trim() });
-            }
+            where += AddDealerFilter(q.DealerCode, "DealerCode", ps);
             return (where, ps);
         }
 
@@ -242,15 +251,15 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
             if (chassis.Count > 0)
             {
                 var names = chassis.Select((_, i) => "@c" + i).ToList();
-                var dealerFilter = string.IsNullOrWhiteSpace(q.DealerCode) ? string.Empty : " AND h.DealerCode = @dealer";
+                var dealerParameters = new List<SqlParameter>();
+                var dealerFilter = AddDealerFilter(q.DealerCode, "h.DealerCode", dealerParameters);
                 var sql = "SELECT d.ChassisNo, h.InvoiceNo, h.SaleBillNo, h.SaleDate, h.BookingId, d.Colour, h.DealerCode, dm.Compname " +
                           "FROM dbo.VehicleSaleBillDetails d JOIN dbo.VehicleSaleBillHeader h ON h.Id = d.VehicleSaleBillId " +
                           "LEFT JOIN dbo.DealerMaster dm ON dm.Dealercode = h.DealerCode " +
                           $"WHERE h.IsDeleted = 0 AND d.ChassisNo IN ({string.Join(", ", names)}){dealerFilter} ORDER BY h.SaleDate DESC, h.Id DESC;";
                 await using var cmd = new SqlCommand(sql, con) { CommandTimeout = 60 };
                 for (var i = 0; i < chassis.Count; i++) cmd.Parameters.Add(new SqlParameter(names[i], SqlDbType.NVarChar, 50) { Value = chassis[i] });
-                if (!string.IsNullOrWhiteSpace(q.DealerCode))
-                    cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = q.DealerCode.Trim() });
+                cmd.Parameters.AddRange(dealerParameters.ToArray());
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 await using var rd = await cmd.ExecuteReaderAsync(ct);
                 while (await rd.ReadAsync(ct))
@@ -370,7 +379,8 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
             var result = new List<JcshSuggestion>();
             await using var con = NewConnection();
             await con.OpenAsync(ct);
-            var dealerFilter = string.IsNullOrWhiteSpace(dealerCode) ? string.Empty : " AND DealerCode = @dealer";
+            var dealerParameters = new List<SqlParameter>();
+            var dealerFilter = AddDealerFilter(dealerCode, "DealerCode", dealerParameters);
             foreach (var (col, other, kind) in new[] { ("ChassisNo", "RegNo", "Chassis No"), ("RegNo", "ChassisNo", "Reg No") })
             {
                 var isReg = col == "RegNo";
@@ -381,8 +391,7 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
                     // Reg No: read extra, then drop values that are not registration numbers (chassis no / junk typed in)
                     cmd.Parameters.Add("@n", SqlDbType.Int).Value = isReg ? SuggestPerKind * 4 : SuggestPerKind;
                     cmd.Parameters.Add("@s", SqlDbType.NVarChar, 30).Value = s;
-                    if (!string.IsNullOrWhiteSpace(dealerCode))
-                        cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = dealerCode.Trim() });
+                    cmd.Parameters.AddRange(Clone(dealerParameters));
                     await using var rd = await cmd.ExecuteReaderAsync(ct);
                     while (await rd.ReadAsync(ct))
                     {
@@ -401,8 +410,7 @@ namespace DMS_BAPL_Data.Services.JobCardServiceHistoryImportService
                     $"WHERE {col} IN ({string.Join(", ", names)}){dealerFilter} GROUP BY {col}, {other};", con) { CommandTimeout = 30 })
                 {
                     for (var i = 0; i < values.Count; i++) cmd.Parameters.Add(names[i], SqlDbType.NVarChar, 30).Value = values[i];
-                    if (!string.IsNullOrWhiteSpace(dealerCode))
-                        cmd.Parameters.Add(new SqlParameter("@dealer", SqlDbType.NVarChar, 20) { Value = dealerCode.Trim() });
+                    cmd.Parameters.AddRange(Clone(dealerParameters));
                     await using var rd = await cmd.ExecuteReaderAsync(ct);
                     while (await rd.ReadAsync(ct))
                         rows.Add((rd.GetString(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetString(2),

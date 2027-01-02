@@ -186,6 +186,10 @@ namespace DMS_BAPL_Data.Repositories.FFIRRepo
             string dealerCode,
             string? search)
         {
+            var dealerCodes = dealerCode
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
             var query =
                 from ffir in _context.Ffirheaders
 
@@ -244,8 +248,8 @@ namespace DMS_BAPL_Data.Repositories.FFIRRepo
                 );
             }
 
-            if (!string.IsNullOrWhiteSpace(dealerCode))
-                query = query.Where(x => x.DealerCode == dealerCode);
+            if (dealerCodes.Length > 0)
+                query = query.Where(x => dealerCodes.Contains(x.DealerCode));
 
             var results = await query
                 .Where(x => x.IsDelete != true)
@@ -255,8 +259,8 @@ namespace DMS_BAPL_Data.Repositories.FFIRRepo
             var b2bHeadersQuery = _context.Ffirheaders
                 .AsNoTracking()
                 .Where(x => x.B2BJobCardId.HasValue && x.IsDelete != true);
-            if (!string.IsNullOrWhiteSpace(dealerCode))
-                b2bHeadersQuery = b2bHeadersQuery.Where(x => x.DealerCode == dealerCode);
+            if (dealerCodes.Length > 0)
+                b2bHeadersQuery = b2bHeadersQuery.Where(x => dealerCodes.Contains(x.DealerCode));
 
             var b2bHeaders = await b2bHeadersQuery
                 .Select(x => new

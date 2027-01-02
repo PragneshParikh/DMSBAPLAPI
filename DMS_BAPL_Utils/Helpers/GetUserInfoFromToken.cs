@@ -46,6 +46,7 @@ namespace DMS_BAPL_Utils.Helpers
 
                 return roles.Any(role =>
                     role.Equals("admin", StringComparison.OrdinalIgnoreCase) ||
+                    role.Equals("administrator", StringComparison.OrdinalIgnoreCase) ||
                     role.Equals("superadmin", StringComparison.OrdinalIgnoreCase));
             }
             catch (Exception ex)
@@ -59,22 +60,25 @@ namespace DMS_BAPL_Utils.Helpers
         public static string GetDealerCodeFromToken(HttpContext context)
         {
             // First try the dedicated "DealerCode" claim (set at login for dealer users)
-            var dealerCode = context.User?.FindFirst("DealerCode")?.Value;
-            if (!string.IsNullOrEmpty(dealerCode))
-                return dealerCode;
+            var dealerCodeClaim = context.User?.FindFirst("DealerCode");
+            if (dealerCodeClaim != null)
+                return dealerCodeClaim.Value;
 
             // Fallback: try ClaimTypes.Name (your existing logic)
             var username = context.User?.FindFirstValue(ClaimTypes.Name);
             if (!string.IsNullOrEmpty(username))
                 return username;
 
-            // Empty = admin user, no dealer restriction applied
+            // Legacy tokens may not have a dedicated DealerCode claim.
             return string.Empty;
         }
 
         // ── 26.11.2026 dealer scope (BG employees carry several dealer codes, comma separated) ──
 
-        /// <summary>Dealer codes the logged-in user may see. Empty list = no restriction (admin / superadmin).</summary>
+        /// <summary>
+        /// Dealer codes the logged-in user may see. An empty list means either an admin
+        /// or a user with no dealer assignments; check <see cref="GetUserGroup"/> to distinguish them.
+        /// </summary>
         public static List<string> GetAllowedDealerCodes(HttpContext context)
         {
             if (GetUserGroup(context)) return new List<string>();
@@ -95,13 +99,14 @@ namespace DMS_BAPL_Utils.Helpers
         ///  - admin / superadmin: what was asked for (blank = all dealers)
         ///  - dealer / employee: what was asked for when every asked code is one of theirs,
         ///    otherwise all of their own dealer codes (comma separated for an employee with several dealers).
+        ///    Users with no assigned dealer receive a non-matching code so downstream filters return no rows.
         /// </summary>
         public static string? ScopeDealerCode(HttpContext context, string? requested)
         {
             if (GetUserGroup(context)) return requested;
 
             var allowed = SplitCodes(GetDealerCodeFromToken(context));
-            if (allowed.Count == 0) return requested;
+            if (allowed.Count == 0) return new string('~', 256);
 
             var asked = SplitCodes(requested);
             if (asked.Count > 0 && asked.All(a => allowed.Contains(a, StringComparer.OrdinalIgnoreCase)))

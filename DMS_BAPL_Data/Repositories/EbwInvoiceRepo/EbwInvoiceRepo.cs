@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Repositories.PrefixRepo;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,7 +8,12 @@ namespace DMS_BAPL_Data.Repositories.EbwInvoiceRepo
     public class EbwInvoiceRepo : IEbwInvoiceRepo
     {
         private readonly BapldmsvadContext _context;
-        public EbwInvoiceRepo(BapldmsvadContext context) { _context = context; }
+        private readonly IPrefixRepo _prefixRepo;
+        public EbwInvoiceRepo(BapldmsvadContext context, IPrefixRepo prefixRepo)
+        {
+            _context = context;
+            _prefixRepo = prefixRepo;
+        }
 
         public async Task<int> SaveAsync(EbwInvoiceSaveViewModel model, string userId)
         {
@@ -169,6 +175,8 @@ namespace DMS_BAPL_Data.Repositories.EbwInvoiceRepo
                 }
 
                 await _context.SaveChangesAsync();
+                if (model.Id <= 0)
+                    await _prefixRepo.UpdateNextNumberByDealerByModule(model.DealerCode, "ebw_invoice");
                 await transaction.CommitAsync();
 
                 return header.Id;
@@ -435,16 +443,15 @@ namespace DMS_BAPL_Data.Repositories.EbwInvoiceRepo
 
         public async Task<(string PrefixNo, int NextNo)> GetNextPrefixNoAsync(string dealerCode)
         {
-            var maxBillNo = await _context.EbwInvoiceHeaders
-                .Where(x => x.DealerCode == dealerCode)
-                .Select(x => (int?)x.BillNo)
-                .MaxAsync();
+            var sequence = await _prefixRepo.GetActiveSequenceByDealerAndModule(dealerCode, "ebw_invoice");
+            if (sequence == null)
+                throw new InvalidOperationException("Prefix is not configured for EBW Invoice.");
 
-            int nextNo = (maxBillNo ?? 0) + 1;
-
-            // Prefix stays blank/free-text — user types it manually per your UI (matches
-            // your screenshot where Prefix box is plain editable text, not auto-generated)
-            return ("", nextNo);
+            var maskIndex = sequence.SequenceCode.IndexOf('#');
+            var prefixNo = maskIndex >= 0
+                ? sequence.SequenceCode[..maskIndex]
+                : sequence.SequenceCode;
+            return (prefixNo, sequence.NextNo);
         }
     }
 }
