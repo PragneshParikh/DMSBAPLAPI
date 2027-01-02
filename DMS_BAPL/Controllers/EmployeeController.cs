@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.Services.DealerMasterService;
 using DMS_BAPL_Data.Services.DesignationService;
 using DMS_BAPL_Data.Services.EmployeeMasterService;
@@ -58,6 +59,29 @@ namespace DMS_BAPL_Api.Controllers
                 }
 
                 return Ok(users);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex.Message);
+                return BadRequest(ex.Message);
+            }
+        }
+
+        [HttpGet("paged")]
+        public async Task<ActionResult<PagedResponse<EmployeeMaster>>> GetPaged(
+            int pageIndex = 0, int pageSize = 50, string? dealerCode = null, string? searchTerm = null)
+        {
+            try
+            {
+                var callerDealerCode = User.FindFirst("DealerCode")?.Value;
+                if (!User.IsInRole("SuperAdmin"))
+                {
+                    if (string.IsNullOrWhiteSpace(callerDealerCode))
+                        return Ok(new PagedResponse<EmployeeMaster> { Data = new List<EmployeeMaster>(), TotalRecords = 0 });
+                    dealerCode = callerDealerCode;
+                }
+                var result = await _employeeService.GetPaged(pageIndex, pageSize, dealerCode, searchTerm);
+                return Ok(result);
             }
             catch (Exception ex)
             {

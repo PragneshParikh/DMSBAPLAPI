@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.Repositories.EmployeeMasterRepo;
 using DMS_BAPL_Utils.ViewModels;
 using DocumentFormat.OpenXml;
@@ -20,6 +21,8 @@ namespace DMS_BAPL_Data.Services.EmployeeMasterService
             _employeeMasterRepo = employeeMasterRepo;
         }
         Task<IEnumerable<EmployeeMaster>> IEmployeeService.Get() => _employeeMasterRepo.Get();
+        Task<PagedResponse<EmployeeMaster>> IEmployeeService.GetPaged(int pageIndex, int pageSize, string? dealerCode, string? searchTerm)
+            => _employeeMasterRepo.GetPaged(pageIndex, pageSize, dealerCode, searchTerm);
         Task<EmployeeMaster?> IEmployeeService.GetEmployeeById(int id) => _employeeMasterRepo.GetEmployeeById(id);
         Task<int> IEmployeeService.CreateNewUser(EmployeeMaster employeeMaster) => _employeeMasterRepo.CreateNewUser(employeeMaster);
         Task<int> IEmployeeService.UpdateEmployee(EmployeeMaster employeeMaster) => _employeeMasterRepo.UpdateEmployee(employeeMaster);

@@ -4643,6 +4643,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
                 from loc in locJoin.DefaultIfEmpty()
 
+                join dm in _context.DealerMasters on jh.DealerCode equals dm.Dealercode into dmJoin
+
+                from dm in dmJoin.DefaultIfEmpty()
+
                     // ledger party (real customer / dealer ledger)
 
                 join lg in _context.LedgerMasters on c.CustomerLedgerId equals lg.Id into lgJoin
@@ -4678,6 +4682,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 {
 
                     DealerCode = jh.DealerCode,
+
+                    DealerName = dm != null ? dm.Compname : null,
 
                     Location = loc != null ? loc.Locname : null,
 
