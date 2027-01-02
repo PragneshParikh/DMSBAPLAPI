@@ -400,6 +400,7 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         // header
         public string? DealerCode { get; set; }
+        public string? DealerName { get; set; }
         public string? Location { get; set; }
         public string? InvoiceNo { get; set; }
         public int? JobNo { get; set; }

@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo;
 using DMS_BAPL_Data.Repositories.EmployeeMasterRepo;
 using DMS_BAPL_Utils.ViewModels;
@@ -13,6 +14,7 @@ namespace DMS_BAPL_Data.Services.EmployeeMasterService
     public interface IEmployeeService
     {
         Task<IEnumerable<EmployeeMaster>> Get();
+        Task<PagedResponse<EmployeeMaster>> GetPaged(int pageIndex, int pageSize, string? dealerCode, string? searchTerm);
         Task<EmployeeMaster?> GetEmployeeById(int id);
         Task<int> CreateNewUser(EmployeeMaster employeeMaster);
 
