@@ -1,4 +1,5 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -30,6 +31,34 @@ namespace DMS_BAPL_Data.Repositories.EmployeeMasterRepo
             }
             catch { throw; }
         }
+
+        public async Task<PagedResponse<EmployeeMaster>> GetPaged(int pageIndex, int pageSize, string? dealerCode, string? searchTerm)
+            {
+                var query = _context.EmployeeMasters.AsNoTracking().AsQueryable();
+                if (!string.IsNullOrWhiteSpace(dealerCode))
+                    query = query.Where(x => x.DealerCode == dealerCode);
+                if (!string.IsNullOrWhiteSpace(searchTerm))
+                {
+                    var term = searchTerm.Trim();
+                    query = query.Where(x =>
+                        (x.EmployeeCode != null && x.EmployeeCode.Contains(term)) ||
+                        (x.FirstName != null && x.FirstName.Contains(term)) ||
+                        (x.LastName != null && x.LastName.Contains(term)) ||
+                        (x.Mobile != null && x.Mobile.Contains(term)) ||
+                        (x.EmailId != null && x.EmailId.Contains(term)) ||
+                        (x.LocationCode != null && x.LocationCode.Contains(term)) ||
+                        (x.DealerCode != null && x.DealerCode.Contains(term)));
+                }
+
+                var total = await query.CountAsync();
+                var data = await query
+                    .OrderByDescending(x => x.CreatedDate)
+                    .ThenByDescending(x => x.Id)
+                    .Skip(Math.Max(pageIndex, 0) * Math.Max(pageSize, 1))
+                    .Take(Math.Clamp(pageSize, 1, 100))
+                    .ToListAsync();
+                return new PagedResponse<EmployeeMaster> { Data = data, TotalRecords = total };
+            }
 
         async Task<EmployeeMaster?> IEmployeeMasterRepo.GetEmployeeById(int id)
         {
