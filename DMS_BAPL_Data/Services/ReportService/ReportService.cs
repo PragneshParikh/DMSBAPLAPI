@@ -1,4 +1,4 @@
-﻿using ClosedXML.Excel;
+using ClosedXML.Excel;
 using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Data.Repositories.ReportRepo;
@@ -891,10 +891,10 @@ namespace DMS_BAPL_Data.Services.ReportService
         //}
 
         public async Task<object> ImportPartsStockDetailsExcelAsync(
-            IFormFile file,
-            string dealerCode,
-            string? locationCode,
-            string userId)
+               IFormFile file,
+               string dealerCode,
+               string? locationCode,
+               string userId)
         {
             if (file == null || file.Length == 0)
                 throw new ArgumentException("Please select a valid Excel file.");
@@ -903,7 +903,7 @@ namespace DMS_BAPL_Data.Services.ReportService
             if (ext != ".xlsx" && ext != ".xls")
                 throw new ArgumentException("Only .xlsx or .xls files are supported.");
 
-            var normalizedDealerCode = (dealerCode ?? string.Empty).Trim();
+            var normalizedDealerCode = dealerCode.Trim();
             if (string.IsNullOrWhiteSpace(normalizedDealerCode))
                 throw new ArgumentException("Dealer code is required.");
 
@@ -934,16 +934,18 @@ namespace DMS_BAPL_Data.Services.ReportService
 
             int partCol = headerMap.TryGetValue("Part Code", out var p) ? p : 1;
             int locCol = headerMap.TryGetValue("Location Code", out var l) ? l : 2;
-            int qtyCol = headerMap.TryGetValue("Bal.Qty", out var q1)
-                ? q1
-                : (headerMap.TryGetValue("Balance Qty", out var q2) ? q2 : 3);
+            int qtyCol =
+                headerMap.TryGetValue("Opening Qty", out var q0) ? q0
+              : headerMap.TryGetValue("Opening Balance", out var q0b) ? q0b
+              : headerMap.TryGetValue("Bal.Qty", out var q1) ? q1
+              : headerMap.TryGetValue("Balance Qty", out var q2) ? q2
+              : 3;
 
             for (int row = 2; row <= lastRow; row++)
             {
                 var partCode = ws.Cell(row, partCol).GetString().Trim();
                 var rowLoc = ws.Cell(row, locCol).GetString().Trim();
                 var effectiveLoc = normalizedSelectedLoc ?? rowLoc;
-
                 var qtyRaw = ws.Cell(row, qtyCol).GetString().Trim();
 
                 if (string.IsNullOrWhiteSpace(partCode) &&
@@ -961,7 +963,7 @@ namespace DMS_BAPL_Data.Services.ReportService
                      !decimal.TryParse(qtyRaw, NumberStyles.Any, CultureInfo.CurrentCulture, out qty)) ||
                     qty < 0)
                 {
-                    throw new ArgumentException($"Invalid Bal.Qty at row {row} for Part Code '{partCode}'.");
+                    throw new ArgumentException($"Invalid Opening/Balance Qty at row {row} for Part Code '{partCode}'.");
                 }
 
                 parsedRows.Add((partCode, effectiveLoc, qty));
@@ -975,47 +977,79 @@ namespace DMS_BAPL_Data.Services.ReportService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var validParts = await _context.ItemMasters
+            var itemMasters = await _context.ItemMasters
                 .AsNoTracking()
                 .Where(im => partCodes.Contains(im.Itemcode))
-                .Select(im => im.Itemcode)
                 .ToListAsync();
 
-            var validPartSet = validParts.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var missingParts = partCodes.Where(p => !validPartSet.Contains(p)).ToList();
+            var itemByCode = itemMasters
+                .GroupBy(im => im.Itemcode, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var missingParts = partCodes.Where(p => !itemByCode.ContainsKey(p)).ToList();
             if (missingParts.Count > 0)
                 throw new ArgumentException($"Unknown Part Code(s): {string.Join(", ", missingParts.Take(10))}");
+
+            var groupedRows = parsedRows
+                .GroupBy(r => new
+                {
+                    Part = r.PartCode.ToUpperInvariant(),
+                    Loc = r.LocCode.ToUpperInvariant()
+                })
+                .ToList();
+
+            var distinctLocs = groupedRows.Select(g => g.Key.Loc).Distinct().ToList();
+
+            var existingInventories = await _context.PartsInventories
+                .Where(pi =>
+                    pi.VendorCode == normalizedDealerCode &&
+                    pi.DealerLocation != null &&
+                    distinctLocs.Contains(pi.DealerLocation) &&
+                    pi.ItemCode != null &&
+                    partCodes.Contains(pi.ItemCode) &&
+                    pi.FinalStockFlag == "Y")
+                .ToListAsync();
+
+            var openingHeaders = await _context.PartStockAdjustments
+                .Include(pa => pa.Details)
+                .Where(pa =>
+                    pa.DealerCode == normalizedDealerCode &&
+                    distinctLocs.Contains(pa.LocationCode) &&
+                    pa.Remarks == "OPENING BALANCE")
+                .ToListAsync();
 
             await using var tx = await _context.Database.BeginTransactionAsync();
 
             int updated = 0;
             int inserted = 0;
+            var batchStamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+            int seq = 0;
 
-            foreach (var grp in parsedRows.GroupBy(r => new
+            foreach (var grp in groupedRows)
             {
-                Part = r.PartCode.ToUpperInvariant(),
-                Loc = r.LocCode.ToUpperInvariant()
-            }))
-            {
-                //var finalQty = grp.Last().Qty;
-                var finalQty = grp.Sum(x => x.Qty);
+                seq++;
                 var partCode = grp.First().PartCode;
                 var locCode = grp.First().LocCode;
+                //var finalQty = grp.Last().Qty;
+                var finalQty = grp.Sum(x => x.Qty);
                 int qtyInt = Convert.ToInt32(Math.Round(finalQty, MidpointRounding.AwayFromZero));
 
-                var existing = await _context.PartsInventories
-                    .FirstOrDefaultAsync(pi =>
-                        pi.VendorCode == normalizedDealerCode &&
-                        pi.DealerLocation == locCode &&
-                        pi.ItemCode == partCode &&
-                        pi.FinalStockFlag == "Y");
+                var item = itemByCode[partCode];
+                var todayOnly = DateOnly.FromDateTime(DateTime.Today);
+                var now = DateTime.Now;
 
-                if (existing != null)
+                // 1. PartsInventories update / insert
+                var existingInv = existingInventories.FirstOrDefault(pi =>
+                    string.Equals(pi.VendorCode, normalizedDealerCode, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(pi.DealerLocation, locCode, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(pi.ItemCode, partCode, StringComparison.OrdinalIgnoreCase));
+
+                if (existingInv != null)
                 {
-                    existing.BatchClosingQty = qtyInt;
-                    existing.TransDate = DateOnly.FromDateTime(DateTime.Today);
-                    existing.UpdatedBy = userId;
-                    existing.UpdatedDate = DateTime.Now;
+                    existingInv.BatchClosingQty = qtyInt;
+                    existingInv.TransDate = todayOnly;
+                    existingInv.UpdatedBy = userId;
+                    existingInv.UpdatedDate = now;
                     updated++;
                 }
                 else
@@ -1024,22 +1058,88 @@ namespace DMS_BAPL_Data.Services.ReportService
                     {
                         TransId = Guid.NewGuid().ToString(),
                         ItemCode = partCode,
-                        VoucherNo = "IMP-" + DateTime.Now.ToString("yyyyMMddHHmmss"),
+                        VoucherNo = $"IMP-{batchStamp}-{seq}",
                         TransType = "TI",
                         Potype = "IMPORT",
-                        BatchOpeningQty = 0,
+                        BatchOpeningQty = qtyInt,
                         BatchTransQty = qtyInt,
                         BatchClosingQty = qtyInt,
-                        TransDate = DateOnly.FromDateTime(DateTime.Today),
+                        TransDate = todayOnly,
                         DealerLocation = locCode,
                         VendorCode = normalizedDealerCode,
                         FinalStockFlag = "Y",
                         TotalRate = 0,
-                        PurchaseRate = 0,
+                        PurchaseRate = item.Dlrprice,
                         CreatedBy = userId,
-                        CreatedDate = DateTime.Now
+                        CreatedDate = now
                     });
                     inserted++;
+                }
+
+                // 2. PartStockAdjustments (OPENING BALANCE) upsert so GetPartsStockDetailsByDealer reflects it
+                var obHeader = openingHeaders.FirstOrDefault(pa =>
+                    string.Equals(pa.LocationCode, locCode, StringComparison.OrdinalIgnoreCase));
+
+                if (obHeader == null)
+                {
+                    obHeader = new PartStockAdjustment
+                    {
+                        AdjustmentDate = DateTime.Today,
+                        PrefixNo = "OB-IMP",
+                        SrNo = 0,
+                        DealerCode = normalizedDealerCode,
+                        LocationCode = locCode,
+                        Remarks = "OPENING BALANCE",
+                        Status = "Approved",
+                        CreatedBy = userId,
+                        CreatedDate = now,
+                        Details = new List<PartStockAdjustmentDetail>
+                        {
+                            new PartStockAdjustmentDetail
+                            {
+                                PartNo = partCode,
+                                Description = item.Itemdesc ?? item.Itemname ?? partCode,
+                                RateStock = item.Custprice,
+                                CurrentStock = 0,
+                                UpdateStock = qtyInt,
+                                UpQuantityStg = qtyInt,
+                                FinalQty = qtyInt,
+                                CreatedBy = userId,
+                                CreatedDate = now
+                            }
+                        }
+                    };
+                    openingHeaders.Add(obHeader);
+                    _context.PartStockAdjustments.Add(obHeader);
+                }
+                else
+                {
+                    obHeader.AdjustmentDate = DateTime.Today;
+                    var obDetail = obHeader.Details.FirstOrDefault(d =>
+                        string.Equals(d.PartNo, partCode, StringComparison.OrdinalIgnoreCase));
+
+                    if (obDetail == null)
+                    {
+                        obHeader.Details.Add(new PartStockAdjustmentDetail
+                        {
+                            AdjustmentId = obHeader.Id,
+                            PartNo = partCode,
+                            Description = item.Itemdesc ?? item.Itemname ?? partCode,
+                            RateStock = item.Custprice,
+                            CurrentStock = 0,
+                            UpdateStock = qtyInt,
+                            UpQuantityStg = qtyInt,
+                            FinalQty = qtyInt,
+                            CreatedBy = userId,
+                            CreatedDate = now
+                        });
+                    }
+                    else
+                    {
+                        obDetail.UpdateStock = qtyInt;
+                        obDetail.UpQuantityStg = qtyInt;
+                        obDetail.FinalQty = qtyInt;
+                    }
                 }
             }
 
