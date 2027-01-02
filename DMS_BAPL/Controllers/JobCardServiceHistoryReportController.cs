@@ -47,17 +47,26 @@ namespace DMS_BAPL_Api.Controllers
                     if (!allowDealerServiceHistory)
                         return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Only Admin / SuperAdmin can view this report." });
 
-                    var dealerCodes = GetUserInfoFromToken.SplitCodes(GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext));
-                    if (dealerCodes.Count != 1)
-                        return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "A single dealer account is required to view Service History." });
+                    var dealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                    if (dealerCodes.Count == 0)
+                        return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "No dealer is assigned to this account." });
 
-                    dealerCode = dealerCodes[0];
-                    var menu = await _menuRights.GetMenuRightsForDealer(dealerCode);
-                    var hasViewRight = menu
-                        .SelectMany(group => group.SubMenus)
-                        .Any(item => item.SubMenuId == ServiceHistorySubMenuId && item.Permission > 0);
-                    if (!hasViewRight)
+                    var accessibleDealerCodes = new List<string>();
+                    foreach (var code in dealerCodes)
+                    {
+                        var menu = await _menuRights.GetMenuRightsForDealer(code);
+                        if (menu
+                            .SelectMany(group => group.SubMenus)
+                            .Any(item => item.SubMenuId == ServiceHistorySubMenuId && item.Permission > 0))
+                        {
+                            accessibleDealerCodes.Add(code);
+                        }
+                    }
+
+                    if (accessibleDealerCodes.Count == 0)
                         return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Service History is not enabled in your menu rights." });
+
+                    dealerCode = string.Join(",", accessibleDealerCodes);
                 }
 
                 return await action(dealerCode);

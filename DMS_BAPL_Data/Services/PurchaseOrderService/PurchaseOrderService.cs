@@ -865,6 +865,8 @@ namespace DMS_BAPL_Data.Services.PurchaseOrder
 
             var response = await client.PostAsync(
                 "https://baplliveai.azurewebsites.net/api/BAPLSOHeader",
+                //Down one is UAT URL, but the live one is above. The UAT URL is kept here for reference in case we need to test against UAT again.
+                //  "https://uatbaplai-cpapc4h7gvdkfxh4.centralindia-01.azurewebsites.net/api/BAPLSOHeader",
                 content,
                 cancellationToken
             );

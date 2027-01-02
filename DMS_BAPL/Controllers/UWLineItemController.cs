@@ -24,6 +24,10 @@ namespace DMS_BAPL_Api.Controllers
         private string CurrentUserId =>
             User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? User?.Identity?.Name ?? "system";
 
+        private bool IsSuperAdmin =>
+            User?.FindAll(ClaimTypes.Role).Any(role =>
+                string.Equals(role.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase)) == true;
+
         private (bool IsAllowed, string? DealerCodes, string? LocationCode) GetCallerScope()
         {
             if (GetUserInfoFromToken.GetUserGroup(HttpContext))
@@ -75,6 +79,9 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> ApproveUwLineItem([FromBody] UwLineItemActionViewModel model)
         {
+            if (!IsSuperAdmin)
+                return Forbid();
+
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
@@ -106,6 +113,9 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<IActionResult> RejectUwLineItem([FromBody] UwLineItemActionViewModel model)
         {
+            if (!IsSuperAdmin)
+                return Forbid();
+
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 

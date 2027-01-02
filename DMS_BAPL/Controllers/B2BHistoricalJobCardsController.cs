@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using System.Text;
+using DMS_BAPL_Data.Helpers;
 using ClosedXML.Excel;
 using DMS_BAPL_Data.DBModels;
 using Microsoft.AspNetCore.Mvc;
@@ -12,10 +13,14 @@ namespace DMSBAPLAPI.Controllers;
 public class B2BHistoricalJobCardsController : ControllerBase
 {
     private readonly BapldmsvadContext _context;
+    private readonly IDealerDataScope _dealerDataScope;
 
-    public B2BHistoricalJobCardsController(BapldmsvadContext context)
+    public B2BHistoricalJobCardsController(
+        BapldmsvadContext context,
+        IDealerDataScope dealerDataScope)
     {
         _context = context;
+        _dealerDataScope = dealerDataScope;
     }
 
     private IQueryable<B2BHistoricalJobCard> BuildQuery(
@@ -330,6 +335,14 @@ public class B2BHistoricalJobCardsController : ControllerBase
                         headerMap.TryGetValue(colName, out int idx) && idx < cols.Count ? cols[idx] : null);
                     if (rec != null)
                     {
+                        if (_dealerDataScope.IsRestricted &&
+                            !_dealerDataScope.DealerCodes.Contains(
+                                rec.BaplServiceLocationCode ?? string.Empty,
+                                StringComparer.OrdinalIgnoreCase))
+                        {
+                            return Forbid();
+                        }
+
                         batch.Add(rec);
                         if (batch.Count >= 500)
                             await FlushBatchAsync();
@@ -375,6 +388,14 @@ public class B2BHistoricalJobCardsController : ControllerBase
                     var rec = MapRow(colName => GetCellVal(row, colName));
                     if (rec != null)
                     {
+                        if (_dealerDataScope.IsRestricted &&
+                            !_dealerDataScope.DealerCodes.Contains(
+                                rec.BaplServiceLocationCode ?? string.Empty,
+                                StringComparer.OrdinalIgnoreCase))
+                        {
+                            return Forbid();
+                        }
+
                         batch.Add(rec);
                         if (batch.Count >= 500)
                             await FlushBatchAsync();

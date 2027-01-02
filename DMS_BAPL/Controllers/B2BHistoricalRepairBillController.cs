@@ -1,5 +1,7 @@
 ﻿using System.Security.Claims;
+using System.Linq.Expressions;
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Helpers;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,13 +13,17 @@ namespace DMS_BAPL_Api.Controllers
     {
         private readonly BapldmsvadContext _context;
         private readonly ILogger<B2BHistoricalRepairBillController> _logger;
+        private readonly IDealerDataScope _dealerDataScope;
+        private Task<Guid[]>? _allowedDealerIdsTask;
 
         public B2BHistoricalRepairBillController(
             BapldmsvadContext context,
-            ILogger<B2BHistoricalRepairBillController> logger)
+            ILogger<B2BHistoricalRepairBillController> logger,
+            IDealerDataScope dealerDataScope)
         {
             _context = context;
             _logger = logger;
+            _dealerDataScope = dealerDataScope;
         }
 
         private bool IsAdmin()
@@ -33,6 +39,15 @@ namespace DMS_BAPL_Api.Controllers
                 return (null, false);
 
             var value = dealerId.Trim();
+            var allowedDealerIds = await GetAllowedDealerIdsAsync();
+            if (_dealerDataScope.IsRestricted &&
+                (Guid.TryParse(value, out var requestedGuid)
+                    ? !allowedDealerIds.Contains(requestedGuid)
+                    : !_dealerDataScope.DealerCodes.Contains(value, StringComparer.OrdinalIgnoreCase)))
+            {
+                return (null, false);
+            }
+
             if (Guid.TryParse(value, out var parsedGuid))
                 return parsedGuid == Guid.Empty ? (null, false) : (parsedGuid, true);
 
@@ -56,6 +71,51 @@ namespace DMS_BAPL_Api.Controllers
                 .FirstOrDefaultAsync();
 
             return (resolvedGuid, true);
+        }
+
+        private Task<Guid[]> GetAllowedDealerIdsAsync() =>
+            _allowedDealerIdsTask ??= LoadAllowedDealerIdsAsync();
+
+        private async Task<Guid[]> LoadAllowedDealerIdsAsync()
+        {
+            if (!_dealerDataScope.IsRestricted || _dealerDataScope.DealerCodes.Count == 0)
+                return Array.Empty<Guid>();
+
+            var document = Expression.Parameter(typeof(B2BHistoricalRepairBillDoc), "document");
+            Expression matches = Expression.Constant(false);
+            foreach (var code in _dealerDataScope.DealerCodes.Where(code => !string.IsNullOrWhiteSpace(code)))
+            {
+                var location = Expression.Property(document, nameof(B2BHistoricalRepairBillDoc.Location));
+                var billNumber = Expression.Property(document, nameof(B2BHistoricalRepairBillDoc.BillNumber));
+                var locationMatch = Expression.AndAlso(
+                    Expression.NotEqual(location, Expression.Constant(null, typeof(string))),
+                    Expression.Call(location, nameof(string.StartsWith), Type.EmptyTypes, Expression.Constant(code)));
+                var codeSuffix = code.StartsWith("CUS", StringComparison.OrdinalIgnoreCase)
+                    ? code.Substring(3).TrimStart('0')
+                    : code;
+                Expression billMatch = Expression.Constant(false);
+                if (!string.IsNullOrEmpty(codeSuffix))
+                {
+                    billMatch = Expression.AndAlso(
+                        Expression.NotEqual(billNumber, Expression.Constant(null, typeof(string))),
+                        Expression.Call(
+                            billNumber,
+                            nameof(string.Contains),
+                            Type.EmptyTypes,
+                            Expression.Constant($"/{codeSuffix}/")));
+                }
+
+                matches = Expression.OrElse(matches, Expression.OrElse(locationMatch, billMatch));
+            }
+
+            var predicate = Expression.Lambda<Func<B2BHistoricalRepairBillDoc, bool>>(matches, document);
+            return await _context.B2BHistoricalRepairBillDocs
+                .AsNoTracking()
+                .Where(doc => doc.DealerId != Guid.Empty)
+                .Where(predicate)
+                .Select(doc => doc.DealerId)
+                .Distinct()
+                .ToArrayAsync();
         }
 
 
@@ -87,6 +147,9 @@ namespace DMS_BAPL_Api.Controllers
                 var query = _context.B2BHistoricalRepairBillDocs
                     .AsNoTracking()
                     .Where(h => !h.IsDeleted);
+                var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                if (_dealerDataScope.IsRestricted)
+                    query = query.Where(doc => allowedDealerIds.Contains(doc.DealerId));
 
                 if (from.HasValue)
                     query = query.Where(h => h.BillDate >= from.Value);
@@ -173,9 +236,21 @@ namespace DMS_BAPL_Api.Controllers
                 if (docIds == null || docIds.Length == 0)
                     return Ok(new { items = new List<object>() });
 
+                var accessibleDocIds = docIds.AsQueryable();
+                if (_dealerDataScope.IsRestricted)
+                {
+                    var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                    accessibleDocIds = _context.B2BHistoricalRepairBillDocs
+                        .AsNoTracking()
+                        .Where(doc => allowedDealerIds.Contains(doc.DealerId) &&
+                                      docIds.Contains(doc.Id))
+                        .Select(doc => doc.Id);
+                }
+
+                var accessibleIds = await accessibleDocIds.ToArrayAsync();
                 var items = await _context.B2BHistoricalRepairBillDocItems
                     .AsNoTracking()
-                    .Where(i => docIds.Contains(i.RepairBillDocId))
+                    .Where(i => accessibleIds.Contains(i.RepairBillDocId))
                     .Select(i => new
                     {
                         i.Id,
@@ -234,6 +309,9 @@ namespace DMS_BAPL_Api.Controllers
                 var docQuery = _context.B2BHistoricalRepairBillDocs
                     .AsNoTracking()
                     .Where(h => !h.IsDeleted);
+                var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                if (_dealerDataScope.IsRestricted)
+                    docQuery = docQuery.Where(doc => allowedDealerIds.Contains(doc.DealerId));
 
                 if (from.HasValue)
                     docQuery = docQuery.Where(h => h.BillDate >= from.Value);

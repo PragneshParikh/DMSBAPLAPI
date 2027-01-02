@@ -130,6 +130,16 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
+                if (!GetUserInfoFromToken.GetUserGroup(HttpContext))
+                {
+                    var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                    if (allowedDealerCodes.Count == 0 ||
+                        !allowedDealerCodes.Contains(dealerCode.Trim(), StringComparer.OrdinalIgnoreCase))
+                    {
+                        return Forbid();
+                    }
+                }
+
                 // 24.12.2026 term = typed text (3+ characters): only matching chassis / reg nos, answered quickly
                 DMS_BAPL_Data.Helpers.ChassisSearchTiming.Start();
                 var data = await _jobCardRepo.GetAllInspectedLotChassisAsync(dealerCode, jobTypeId, useServiceHistoryVehicle,

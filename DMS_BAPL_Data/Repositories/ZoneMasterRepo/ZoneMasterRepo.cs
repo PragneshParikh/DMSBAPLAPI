@@ -67,9 +67,9 @@ namespace DMS_BAPL_Data.Repositories.ZoneMasterRepo
         // ── GET DEALERS BY ZONE ───────────────────────────────
         // 26.11.2026 - zone_master holds only a few dealer rows per zone, so the employee form
         // showed 8-10 dealers. Every DealerMaster dealer is now placed in a zone:
-        //   1. "Zone Master" - the dealer has its own active row in zone_master (wins over 2.)
-        //   2. "State"       - the dealer's state appears in that zone's zone_master rows
-        //                      (if a state appears in several zones, the zone with most rows wins)
+        //   1. "Zone Master" - the dealer has an active row matching its state-derived zone.
+        //   2. "State"       - the dealer's state determines its zone when no matching dealer row exists.
+        //                      If a state appears in several zones, the zone with most rows wins.
         // Dealers whose state is in no zone are reported by GetZoneDealerCountsAsync.
         public async Task<IEnumerable<ZoneDealerViewModel>> GetDealersByZoneAsync(string zone)
         {
@@ -188,14 +188,32 @@ namespace DMS_BAPL_Data.Repositories.ZoneMasterRepo
                     IsActive = d.IsActive
                 };
 
-                if (directByDealer.TryGetValue(d.Id, out var direct))
+                if (sid.HasValue && stateZone.TryGetValue(sid.Value, out var zoneOfState))
+                {
+                    var directForStateZone = directByDealer.TryGetValue(d.Id, out var directRows)
+                        ? directRows.Where(item => string.Equals(
+                            item.Zone,
+                            zoneOfState,
+                            StringComparison.OrdinalIgnoreCase))
+                            .GroupBy(item => item.Zone, StringComparer.OrdinalIgnoreCase)
+                            .Select(group => group.First())
+                            .ToList()
+                        : new List<(string Zone, int Id)>();
+
+                    if (directForStateZone.Count > 0)
+                    {
+                        foreach (var (zone, zoneMasterId) in directForStateZone)
+                            rows.Add(Clone(row, zone, zoneMasterId, "Zone Master"));
+                    }
+                    else
+                    {
+                        rows.Add(Clone(row, zoneOfState, 0, "State"));
+                    }
+                }
+                else if (directByDealer.TryGetValue(d.Id, out var direct))
                 {
                     foreach (var (zone, zmId) in direct.GroupBy(x => x.Zone, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
                         rows.Add(Clone(row, zone, zmId, "Zone Master"));
-                }
-                else if (sid.HasValue && stateZone.TryGetValue(sid.Value, out var zoneOfState))
-                {
-                    rows.Add(Clone(row, zoneOfState, 0, "State"));
                 }
                 else
                 {

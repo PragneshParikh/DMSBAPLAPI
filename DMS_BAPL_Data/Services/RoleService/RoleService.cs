@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Identity;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Services.RoleService
@@ -20,8 +21,8 @@ namespace DMS_BAPL_Data.Services.RoleService
             _roleManager = roleManager;
         }
 
-        public async Task<IEnumerable<AspNetRole>> GetRoles()
-            => await _roleRepo.GetRoles();
+        public Task<IEnumerable<AspNetRole>> GetRoles(CancellationToken cancellationToken)
+            => _roleRepo.GetRoles(cancellationToken);
 
         public async Task<IdentityResult> CreateRoleWithCategory(RoleWithCategoryViewModel model)
             => await CreateRoleWithCategory(model, isSystemGenerated: false);

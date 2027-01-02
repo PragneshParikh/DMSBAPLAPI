@@ -307,7 +307,7 @@ public sealed class SupportTicketsController(
     {
         if (!TryGetCaller(out var caller))
             return Unauthorized();
-        if (caller.IsAdmin || caller.IsEmployee)
+        if (caller.IsAdmin)
             return BadRequest(new ProblemDetails
             {
                 Title = "Dealer ticket creation required",
@@ -877,7 +877,9 @@ public sealed class SupportTicketsController(
         bool IsEmployee,
         string DisplayName)
     {
-        public string? TicketDealerCode => IsEmployee ? null : DealerCode;
+        public string? TicketDealerCode => IsEmployee && string.IsNullOrWhiteSpace(DealerCode)
+            ? null
+            : DealerCode;
     }
 }
 

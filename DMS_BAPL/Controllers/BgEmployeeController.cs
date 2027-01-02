@@ -1,7 +1,14 @@
 ﻿using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Helpers;
 using DMS_BAPL_Data.Services.BgEmployeeMasterService;
 using DMS_BAPL_Utils.ViewModels;
+using DMS_BAPL_Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Controllers
@@ -11,10 +18,12 @@ namespace DMS_BAPL_Data.Controllers
     public class BgEmployeeController : ControllerBase
     {
         private readonly IBgEmployeeMasterService _service;
+        private readonly IDealerDataScope _dealerDataScope;
 
-        public BgEmployeeController(IBgEmployeeMasterService service)
+        public BgEmployeeController(IBgEmployeeMasterService service, IDealerDataScope dealerDataScope)
         {
             _service = service;
+            _dealerDataScope = dealerDataScope;
         }
 
         [HttpGet]
@@ -31,6 +40,40 @@ namespace DMS_BAPL_Data.Controllers
         [HttpGet("list")]
         public async Task<IActionResult> GetEmployeeListView()
             => Ok(await _service.GetEmployeeListView());
+
+        [Authorize]
+        [SkipMenuRights]
+        [HttpGet("my-reporting-hierarchy")]
+        [ProducesResponseType(typeof(IReadOnlyList<BgEmployeeHierarchyEmployeeViewModel>), 200)]
+        [ProducesResponseType(401)]
+        [ProducesResponseType(404)]
+        public async Task<IActionResult> GetMyReportingHierarchy(CancellationToken cancellationToken)
+        {
+            var email = User.FindFirstValue(ClaimTypes.Email);
+            if (string.IsNullOrWhiteSpace(email))
+                return Unauthorized();
+
+            var hierarchy = await _service.GetReportingHierarchyForEmail(email, cancellationToken);
+            if (hierarchy is null)
+                return NotFound();
+
+            if (_dealerDataScope.IsRestricted)
+            {
+                var allowedDealerCodes = new HashSet<string>(
+                    _dealerDataScope.DealerCodes,
+                    System.StringComparer.OrdinalIgnoreCase);
+                hierarchy = hierarchy
+                    .Select(employee => employee with
+                    {
+                        Dealers = employee.Dealers
+                            .Where(dealer => allowedDealerCodes.Contains(dealer.DealerCode))
+                            .ToList()
+                    })
+                    .ToList();
+            }
+
+            return Ok(hierarchy);
+        }
 
         [HttpGet("email/{email}")]
         public async Task<IActionResult> GetByEmail(string email)

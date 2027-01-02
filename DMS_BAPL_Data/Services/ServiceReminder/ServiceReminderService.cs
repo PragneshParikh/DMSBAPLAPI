@@ -42,6 +42,8 @@ public sealed class ServiceReminderService : IServiceReminderService
         var (saleDealerSql, saleDealerParams) = DealerFilter(dealerCode, "source.DealerCode", "saleDealer");
         var chassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND r.ChassisNo = @chassisNo";
         var saleChassisSql = string.IsNullOrWhiteSpace(query.ChassisNo) ? "" : "AND source.ChassisNo = @chassisNo";
+        var status = query.Status?.Trim();
+        var oldStatusSql = string.IsNullOrWhiteSpace(status) ? "" : "AND r.Status = @status";
         var sql = $"""
             DECLARE @minDays int;
             DECLARE @maxDays int;
@@ -69,6 +71,7 @@ public sealed class ServiceReminderService : IServiceReminderService
               AND r.DueDate < @toDate
               AND r.DueDate < @cutoverDate
               {chassisSql}
+              {oldStatusSql}
               {dealerSql};
 
             ;WITH LatestScheduleDates AS
@@ -211,6 +214,8 @@ public sealed class ServiceReminderService : IServiceReminderService
         {
             AddDateParameters(command, query);
             AddChassisParameter(command, query);
+            if (!string.IsNullOrWhiteSpace(status))
+                command.Parameters.Add("@status", SqlDbType.NVarChar, 30).Value = status;
             command.Parameters.Add("@cutoverDate", SqlDbType.Date).Value = CutoverDate;
             command.Parameters.AddRange(Clone(dealerParams));
             command.Parameters.AddRange(Clone(saleDealerParams));

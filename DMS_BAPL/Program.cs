@@ -1,6 +1,8 @@
 using DMS_BAPL_Api;
+using DMS_BAPL_Api.Helpers;
 using DMS_BAPL_Data.Configurations;
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Helpers;
 using DMS_BAPL_Data.Middleware;
 using DMS_BAPL_Data.Repositories.DeletedInvoicesRepo;
 using DMS_BAPL_Data.Repositories.EbwInvoiceRepo;
@@ -30,6 +32,8 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IDealerDataScope, HttpDealerDataScope>();
 
 builder.Services.AddCors(options =>
 {
