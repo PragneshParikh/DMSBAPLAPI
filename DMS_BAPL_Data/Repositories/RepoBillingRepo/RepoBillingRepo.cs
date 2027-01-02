@@ -49,7 +49,175 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
             _context = context;
         }
 
+        // ------------------------------------------------------------------------------------------------------------
+        // 01.01.2027 Vehicle Info Update / Repo Billing find every vehicle the job card finds:
+        //  - a dealer also opens a vehicle sold by another dealer when his dealership serviced it (DMS job card or
+        //    dbo.ServicehistoryNewDMS), as on the job card;
+        //  - a vehicle known only from service history (dbo.ServicehistoryNewDMS: old DMS / JobCardScanner) is shown
+        //    from its latest service record;
+        //  - insurance = newest sale bill detail (VDN form) or dbo.ChassisInsurance; the slot changed last per
+        //    component type is returned (LatestBatterySlot ...), the one the job card shows.
+        // ------------------------------------------------------------------------------------------------------------
+        private sealed class ShLatestRow
+        {
+            public string? DealerCode { get; set; }
+            public string? CompName { get; set; }
+            public string? Location { get; set; }
+            public string? Model { get; set; }
+            public string? RegNo { get; set; }
+            public string? EngineNo { get; set; }
+            public string? ChassisNo { get; set; }
+            public string? BatterySerialNo1 { get; set; }
+            public string? PartyName { get; set; }
+            public string? MobileNumber { get; set; }
+            public DateTime? SaleDate { get; set; }
+        }
+
+        private async Task<bool> ServicedByDealerAsync(string chassisNo, string[] dealerCodes)
+        {
+            var ch = chassisNo.Trim();
+            if (await _context.JobCardHeaders.AsNoTracking().AnyAsync(j => j.Chassisno == ch && j.DealerCode != null && dealerCodes.Contains(j.DealerCode)))
+                return true;
+            try
+            {
+                var json = System.Text.Json.JsonSerializer.Serialize(dealerCodes);
+                var n = await _context.Database.SqlQuery<int>($@"
+                    SELECT COUNT(1) AS Value FROM dbo.ServicehistoryNewDMS s
+                    WHERE s.ChassisNo = {ch} AND s.DealerCode IN (SELECT CAST(value AS varchar(50)) FROM OPENJSON({json}))").FirstOrDefaultAsync();
+                return n > 0;
+            }
+            catch { return false; }
+        }
+
+        private async Task ApplyLiveMasterAsync(VehicleDetailsViewModel? vehicle)
+        {
+            if (vehicle == null || string.IsNullOrWhiteSpace(vehicle.ChassisNo)) return;
+            var key = DMS_BAPL_Data.Helpers.VehicleMasterHelper.Key(vehicle.ChassisNo);
+            var ins = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetInsuranceAsync(_context, new[] { vehicle.ChassisNo });
+            if (ins.TryGetValue(key, out var i))
+            {
+                vehicle.PolicyNo = i.InsNo ?? string.Empty;
+                vehicle.InsuranceDate = i.InsStartDate;
+                vehicle.PolicyExpiryDate = i.InsExpDate;
+                vehicle.InsuranceCompanyId = i.InsuranceLedgerId;
+                vehicle.InsuranceCompany = i.InsuranceCompany ?? string.Empty;
+            }
+            var comp = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetLiveComponentsAsync(_context, new[] { vehicle.ChassisNo });
+            if (comp.TryGetValue(key, out var c))
+            {
+                vehicle.LatestBatterySlot = c.BatterySlot;
+                vehicle.LatestMotorSlot = c.MotorSlot;
+                vehicle.LatestChargerSlot = c.ChargerSlot;
+                vehicle.LatestControllerSlot = c.ControllerSlot;
+                vehicle.LatestConverterSlot = c.ConverterSlot;
+            }
+        }
+
+        private static VehicleDetailsViewModel? VehicleOf(JsonResult r) =>
+            r.Value?.GetType().GetProperty("VehicleDetails")?.GetValue(r.Value) as VehicleDetailsViewModel;
+
         public async Task<JsonResult> GetRepoBillingByChassis(
+            string chassis,
+            string regNo,
+            IReadOnlyCollection<string>? dealerCodes)
+        {
+            var result = await GetRepoBillingByChassisCore(chassis, regNo, dealerCodes);
+            var vehicle = VehicleOf(result);
+            if (vehicle == null)
+            {
+                result = await GetFromServiceHistoryAsync(chassis, regNo, dealerCodes) ?? result;
+                vehicle = VehicleOf(result);
+            }
+            await ApplyLiveMasterAsync(vehicle);
+            return result;
+        }
+
+        private async Task<JsonResult?> GetFromServiceHistoryAsync(string? chassis, string? regNo, IReadOnlyCollection<string>? dealerCodes)
+        {
+            var ch = string.Equals(chassis?.Trim(), "null", StringComparison.OrdinalIgnoreCase) ? null : chassis?.Trim();
+            var rg = string.Equals(regNo?.Trim(), "null", StringComparison.OrdinalIgnoreCase) ? null : regNo?.Trim();
+            if (string.IsNullOrWhiteSpace(ch) && string.IsNullOrWhiteSpace(rg)) return null;
+            ch = string.IsNullOrWhiteSpace(ch) ? null : ch;
+            var rgNorm = string.IsNullOrWhiteSpace(rg) ? null : rg.Replace(" ", "").Replace("-", "").ToUpper();
+            var codes = dealerCodes?.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct().ToArray();
+            var codesJson = codes == null ? null : System.Text.Json.JsonSerializer.Serialize(codes);
+            try
+            {
+                var row = await _context.Database.SqlQuery<ShLatestRow>($@"
+                    SELECT TOP 1 s.DealerCode, s.CompName, s.Location, s.Model, s.RegNo, s.EngineNo,
+                           UPPER(LTRIM(RTRIM(s.ChassisNo))) AS ChassisNo, s.BatterySerialNo1, s.PartyName, s.MobileNumber,
+                           CAST(s.SaleDate AS datetime2) AS SaleDate
+                    FROM dbo.ServicehistoryNewDMS s
+                    WHERE s.ChassisNo IS NOT NULL
+                      AND ( ({ch} IS NOT NULL AND s.ChassisNo = {ch})
+                         OR ({rgNorm} IS NOT NULL AND REPLACE(REPLACE(s.RegNo, ' ', ''), '-', '') = {rgNorm}) )
+                      AND ({codesJson} IS NULL OR s.DealerCode IN (SELECT CAST(value AS varchar(50)) FROM OPENJSON({codesJson})))
+                    ORDER BY s.JobDate DESC, s.Id DESC").FirstOrDefaultAsync();
+                if (row == null || string.IsNullOrWhiteSpace(row.ChassisNo)) return null;
+
+                var vehicle = new VehicleDetailsViewModel
+                {
+                    ChassisNo = row.ChassisNo!,
+                    RegNo = row.RegNo ?? string.Empty,
+                    EngineNo = row.EngineNo ?? string.Empty,
+                    SaleDate = row.SaleDate,
+                    ItemCode = string.Empty,
+                    ModelName = row.Model ?? string.Empty,
+                    ColorName = string.Empty,
+                    PolicyNo = string.Empty,
+                    InsuranceCompany = string.Empty,
+                    FuelType = string.Empty,
+                    OwnershipType = string.Empty
+                };
+                var rows = await _context.ChassisBatteryDetails.AsNoTracking().Where(x => x.ChassisNo == vehicle.ChassisNo).ToListAsync();
+                FillComponents(vehicle, rows);
+                if (vehicle.Batteries.Count == 0 && !string.IsNullOrWhiteSpace(row.BatterySerialNo1))
+                    vehicle.Batteries.Add(new BatteryViewModel { SerialNo = 1, BatteryNo = row.BatterySerialNo1 });
+
+                return new JsonResult(new
+                {
+                    DealerDetails = new List<DealerInfoViewModel>
+                    {
+                        new DealerInfoViewModel { DealerCode = row.DealerCode ?? string.Empty, DealerName = row.CompName ?? string.Empty,
+                            DealerLocation = row.Location ?? string.Empty, DealerEmail = string.Empty, MobileNo = string.Empty, Email = string.Empty,
+                            Address = string.Empty, DealerCity = string.Empty, DealerState = string.Empty, DealerOrder = ToRoman(1) }
+                    },
+                    PartyDetails = string.IsNullOrWhiteSpace(row.PartyName) ? new List<PartyDetailsViewModel>() : new List<PartyDetailsViewModel>
+                    {
+                        new PartyDetailsViewModel { PartyName = row.PartyName!, PartyMobile = row.MobileNumber ?? string.Empty, PartyAltMobile = string.Empty,
+                            Address1 = string.Empty, Address2 = string.Empty, OwnerOrder = ToRoman(1) }
+                    },
+                    VehicleDetails = vehicle
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Repo billing - service history fallback skipped: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static void FillComponents(VehicleDetailsViewModel vehicleDetails, List<ChassisBatteryDetail> batteryDetails)
+        {
+            vehicleDetails.Batteries = batteryDetails
+                .Where(x => !string.IsNullOrWhiteSpace(x.BatteryNo))
+                .GroupBy(x => x.BatteryOrderNo)
+                .Select(g => g.OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate).ThenByDescending(x => x.Id).First())
+                .Select(x => new BatteryViewModel { SerialNo = x.BatteryOrderNo ?? 0, BatteryNo = x.BatteryNo, Capacity = x.BatteryCapacity, BatteryMake = x.BatteryMake, ChemicalType = x.BatteryChemical })
+                .OrderBy(x => x.SerialNo).ToList();
+            List<ComponentViewModel> Map(Func<ChassisBatteryDetail, string?> val, Func<ChassisBatteryDetail, int?> slot) => batteryDetails
+                .Where(x => !string.IsNullOrWhiteSpace(val(x)))
+                .GroupBy(slot)
+                .Select(g => g.OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate).ThenByDescending(x => x.Id).First())
+                .Select(x => new ComponentViewModel { SerialNo = slot(x) ?? 0, ComponentNo = val(x)! })
+                .OrderBy(x => x.SerialNo).ToList();
+            vehicleDetails.Chargers = Map(x => x.ChargerNo, x => x.ChargerOrderNo);
+            vehicleDetails.Controllers = Map(x => x.ControllerNo, x => x.ControllerOrderNo);
+            vehicleDetails.Motors = Map(x => x.MotorNo, x => x.MotorOrderNo);
+            vehicleDetails.Converters = Map(x => x.ConverterNo, x => x.ConverterOrderNo);
+        }
+
+        private async Task<JsonResult> GetRepoBillingByChassisCore(
             string chassis,
             string regNo,
             IReadOnlyCollection<string>? dealerCodes)
@@ -146,10 +314,21 @@ namespace DMS_BAPL_Data.Repositories.RepoBillingRepo
                 })
                 .AsNoTracking();
 
+            var unscopedVehicleQuery = baseVehicleQuery;
             if (normalizedDealerCodes != null)
                 baseVehicleQuery = baseVehicleQuery.Where(x => normalizedDealerCodes.Contains(x.DealerId));
 
             var baseVehicle = await baseVehicleQuery.FirstOrDefaultAsync();
+            // 01.01.2027 sold by another dealer but serviced by this dealership: open it too (as the job card does)
+            if (baseVehicle == null && normalizedDealerCodes != null)
+            {
+                var other = await unscopedVehicleQuery.FirstOrDefaultAsync();
+                if (other != null && await ServicedByDealerAsync(other.ChassisNo, normalizedDealerCodes))
+                {
+                    baseVehicle = other;
+                    normalizedDealerCodes = null;
+                }
+            }
 
             if (baseVehicle == null)
             {

@@ -144,7 +144,9 @@ namespace DMS_BAPL_Data.Services.MenuMasterService
                 var userId = GetUserInfoFromToken.GetUserIdFromToken(_httpContextAccessor.HttpContext);
 
                 // 29.12.2026 sub-screens (IsScreen) have rights but are never sidebar links
-                var menus = (await _menuRepo.GetMenuItems()).Where(m => !m.IsScreen).ToList();
+                // 02.01.2027 inactive menus (Role Menu Rights > Active off) are hidden for everyone, SuperAdmin too;
+                // an inactive group hides all its pages
+                var menus = (await _menuRepo.GetMenuItems()).Where(m => !m.IsScreen && m.IsActive).ToList();
 
 
                 var roleIds = new List<string>();

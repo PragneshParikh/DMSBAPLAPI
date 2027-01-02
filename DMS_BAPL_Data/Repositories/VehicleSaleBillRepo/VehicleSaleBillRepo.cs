@@ -641,7 +641,9 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
             {
                 var userId = GetUserInfoFromToken.GetUserIdFromToken(_contextAccessor.HttpContext);
 
-                var chassisNos = jobUpdates
+                // 01.01.2027 jobUpdates is null when no vehicle has Reg No + Ins Exp Date (e.g. VDN form saved with only the
+                // insurance, Reg No still blank): this line threw, so the whole save (insurance too) was lost
+                var chassisNos = (jobUpdates ?? new List<UpdateSaleDetailsVM>())
                     .Select(x => x.ChassisNo)
                     .Concat(deletedChassisList)
                     .Distinct()
@@ -656,7 +658,7 @@ namespace DMS_BAPL_Data.Repositories.VehicleSaleBillRepo
                     foreach (var chassis in chassisDetailsToUpdate)
                     {
                         chassis.SaleDate = header.SaleDate;
-                        chassis.RegNo = jobUpdates.Where(i => i.ChassisNo == chassis.ChassisNo).Select(i => i.RegisterNo).FirstOrDefault();
+                        chassis.RegNo = (jobUpdates ?? new List<UpdateSaleDetailsVM>()).Where(i => i.ChassisNo == chassis.ChassisNo).Select(i => i.RegisterNo).FirstOrDefault();
                         chassis.LedgerId = header.LedgerId;
                         chassis.UpdatedBy = userId;
                         chassis.UpdatedDate = DateTime.Now;

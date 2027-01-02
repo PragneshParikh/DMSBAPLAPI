@@ -31,6 +31,16 @@ namespace DMS_BAPL_Data.Services.EstimateService
             _vehicleInfoService = vehicleInfoService;
         }
 
+        // 01.01.2027 GST on the taxable value (qty x rate - discount); before, the discount was ignored
+        // 02.01.2027 FOC = free of charge: no GST, amount 0 (same as the Repair Bill)
+        private static decimal Tax(EstimateDetailViewModel d, decimal percent) =>
+            IsFoc(d.IssueType) ? 0 :
+            Math.Round((d.Qty * d.Rate - Math.Round(d.Qty * d.Rate * d.DiscountPercent / 100, 2)) * percent / 100, 2);
+        private static bool IsFoc(string? issueType) => string.Equals(issueType?.Trim(), "FOC", StringComparison.OrdinalIgnoreCase);
+        private static readonly string[] IssueTypes = { "Paid", "U/W", "FOC" };
+        private static string Issue(string? v) =>
+            IssueTypes.FirstOrDefault(x => string.Equals(x, v?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "Paid";
+
         public async Task<int> CreateAsync(EstimateCreateViewModel model, string userId)
         {
             try
@@ -72,10 +82,11 @@ namespace DMS_BAPL_Data.Services.EstimateService
                         CgstPercent = d.CgstPercent,
                         SgstPercent = d.SgstPercent,
                         IgstPercent = d.IgstPercent,
-                        CgstAmount = Math.Round(d.Qty * d.Rate * d.CgstPercent / 100, 2),
-                        SgstAmount = Math.Round(d.Qty * d.Rate * d.SgstPercent / 100, 2),
-                        IgstAmount = Math.Round(d.Qty * d.Rate * d.IgstPercent / 100, 2),
-                        Amount = d.Amount
+                        CgstAmount = Tax(d, d.CgstPercent),
+                        SgstAmount = Tax(d, d.SgstPercent),
+                        IgstAmount = Tax(d, d.IgstPercent),
+                        Amount = IsFoc(d.IssueType) ? 0 : d.Amount,
+                        IssueType = Issue(d.IssueType)
                     }).ToList()
                 };
 
@@ -135,7 +146,8 @@ namespace DMS_BAPL_Data.Services.EstimateService
                         CgstPercent = d.CgstPercent,
                         SgstPercent = d.SgstPercent,
                         IgstPercent = d.IgstPercent,
-                        Amount = d.Amount
+                        Amount = IsFoc(d.IssueType) ? 0 : d.Amount,
+                        IssueType = Issue(d.IssueType)
                     }).ToList()
                 };
             }
@@ -183,8 +195,9 @@ namespace DMS_BAPL_Data.Services.EstimateService
             var incomingIds = model.Details.Where(d => d.Id > 0).Select(d => d.Id).ToHashSet();
 
             var toRemove = entity.EstimateDetails.Where(d => !incomingIds.Contains(d.Id)).ToList();
-            foreach (var r in toRemove)
-                entity.EstimateDetails.Remove(r);
+            // 02.01.2027 delete the rows (only removing them from the collection threw "The association between
+            // entity types 'EstimateHeader' and 'EstimateDetail' has been severed")
+            _repo.RemoveDetails(toRemove);
 
             foreach (var d in model.Details)
             {
@@ -203,10 +216,11 @@ namespace DMS_BAPL_Data.Services.EstimateService
                         existingDetail.CgstPercent = d.CgstPercent;
                         existingDetail.SgstPercent = d.SgstPercent;
                         existingDetail.IgstPercent = d.IgstPercent;
-                        existingDetail.CgstAmount = Math.Round(d.Qty * d.Rate * d.CgstPercent / 100, 2);
-                        existingDetail.SgstAmount = Math.Round(d.Qty * d.Rate * d.SgstPercent / 100, 2);
-                        existingDetail.IgstAmount = Math.Round(d.Qty * d.Rate * d.IgstPercent / 100, 2);
-                        existingDetail.Amount = d.Amount;
+                        existingDetail.CgstAmount = Tax(d, d.CgstPercent);
+                        existingDetail.SgstAmount = Tax(d, d.SgstPercent);
+                        existingDetail.IgstAmount = Tax(d, d.IgstPercent);
+                        existingDetail.Amount = IsFoc(d.IssueType) ? 0 : d.Amount;
+                        existingDetail.IssueType = Issue(d.IssueType);
                     }
                 }
                 else
@@ -223,10 +237,11 @@ namespace DMS_BAPL_Data.Services.EstimateService
                         CgstPercent = d.CgstPercent,
                         SgstPercent = d.SgstPercent,
                         IgstPercent = d.IgstPercent,
-                        CgstAmount = Math.Round(d.Qty * d.Rate * d.CgstPercent / 100, 2),
-                        SgstAmount = Math.Round(d.Qty * d.Rate * d.SgstPercent / 100, 2),
-                        IgstAmount = Math.Round(d.Qty * d.Rate * d.IgstPercent / 100, 2),
-                        Amount = d.Amount
+                        CgstAmount = Tax(d, d.CgstPercent),
+                        SgstAmount = Tax(d, d.SgstPercent),
+                        IgstAmount = Tax(d, d.IgstPercent),
+                        Amount = IsFoc(d.IssueType) ? 0 : d.Amount,
+                        IssueType = Issue(d.IssueType)
                     });
                 }
             }
@@ -268,6 +283,12 @@ namespace DMS_BAPL_Data.Services.EstimateService
 
         public async Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults = 20)
             => await _repo.SearchLabourAsync(query, maxResults);
+
+        public Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState)
+            => _repo.SearchPartsAsync(query, maxResults, dealerCode, customerState);
+
+        public Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState)
+            => _repo.SearchLabourAsync(query, maxResults, dealerCode, customerState);
 
         public async Task<byte[]?> DownloadEstimatePdfAsync(int id)
         {
@@ -364,6 +385,9 @@ namespace DMS_BAPL_Data.Services.EstimateService
                                     dealer.Item().Text(m.DealerAddress).FontSize(7);
                                 dealer.Item().Text($"Phone: {Val(m.DealerPhone)}  |  Email: {Val(m.DealerEmail)}")
                                     .FontSize(7);
+                                // 01.01.2027 dealer GST details
+                                dealer.Item().Text($"GSTIN: {Val(m.DealerGstin)}  |  PAN: {Val(m.DealerPan)}  |  State: {Val(m.DealerState)}")
+                                    .FontSize(7).Bold();
                             });
                             row.ConstantItem(180).AlignRight().Column(meta =>
                             {
@@ -397,6 +421,8 @@ namespace DMS_BAPL_Data.Services.EstimateService
                                     KV(details, "Mobile", m.CustomerMobile);
                                     KV(details, "Address", m.CustomerAddress);
                                     KV(details, "City", m.CustomerCity);
+                                    KV(details, "State", m.CustomerState);
+                                    KV(details, "Email", m.CustomerEmail);
                                 });
                             });
                             row.ConstantItem(8);
@@ -414,31 +440,30 @@ namespace DMS_BAPL_Data.Services.EstimateService
                             });
                         });
 
-                        if (hasInsurance)
-                        {
-                            col.Item().PaddingTop(7).Border(0.5f).BorderColor(Colors.Grey.Medium)
-                                .Column(box =>
+                        // 02.01.2027 INSURANCE DETAILS always printed after the customer / vehicle details
+                        // (estimate's own insurance, else the vehicle's insurance from the VDN form / Vehicle Info)
+                        col.Item().PaddingTop(7).Border(0.5f).BorderColor(Colors.Grey.Medium)
+                            .Column(box =>
+                            {
+                                box.Item().Background(HeaderBg).Padding(4)
+                                    .Text("INSURANCE DETAILS").Bold().FontSize(8).FontColor(Colors.White);
+                                box.Item().Padding(5).Row(row =>
                                 {
-                                    box.Item().Background(HeaderBg).Padding(4)
-                                        .Text("INSURANCE DETAILS").Bold().FontSize(8).FontColor(Colors.White);
-                                    box.Item().Padding(5).Row(row =>
+                                    row.RelativeItem().Column(left =>
                                     {
-                                        row.RelativeItem().Column(left =>
-                                        {
-                                            KV(left, "Insurance Party", m.InsuranceParty);
-                                            KV(left, "Description", m.InsDescription);
-                                            KV(left, "Surveyor Name", m.SurveyorName);
-                                        });
-                                        row.RelativeItem().Column(right =>
-                                        {
-                                            KV(right, "Contact Number", m.ContactNumber);
-                                            KV(right, "Policy No", m.PolicyNo);
-                                            KV(right, "Valid Till", m.InsValidTill?.ToString("dd-MM-yyyy"));
-                                            KV(right, "Zero Depreciation", m.ZeroDepo ? "Yes" : "No");
-                                        });
+                                        KV(left, "Insurance Party", m.InsuranceParty);
+                                        KV(left, "Policy No", m.PolicyNo);
+                                        KV(left, "Valid Till", m.InsValidTill?.ToString("dd-MM-yyyy"));
+                                        KV(left, "Zero Depreciation", hasInsurance ? (m.ZeroDepo ? "Yes" : "No") : null);
+                                    });
+                                    row.RelativeItem().Column(right =>
+                                    {
+                                        KV(right, "Description", m.InsDescription);
+                                        KV(right, "Surveyor Name", m.SurveyorName);
+                                        KV(right, "Contact Number", m.ContactNumber);
                                     });
                                 });
-                        }
+                            });
 
                         void RenderLineTable(
                             string title,
@@ -456,25 +481,33 @@ namespace DMS_BAPL_Data.Services.EstimateService
                                 return;
                             }
 
+                            // 01.01.2027 Issue Type + GST break-up (taxable, CGST, SGST, IGST) per line
+                            string Pct(decimal v) => v == 0 ? "" : $" ({v:0.##}%)";
+                            string Amt(decimal v) => v.ToString("N2", CultureInfo.GetCultureInfo("en-IN"));
                             col.Item().PaddingTop(3).Table(t =>
                             {
                                 t.ColumnsDefinition(c =>
                                 {
-                                    c.ConstantColumn(22);
-                                    c.RelativeColumn(1.3f);
-                                    c.RelativeColumn(2.5f);
+                                    c.ConstantColumn(18);
+                                    c.RelativeColumn(1.2f);
+                                    c.RelativeColumn(2.2f);
+                                    c.RelativeColumn(0.8f);
+                                    c.RelativeColumn(0.6f);
+                                    c.RelativeColumn(0.9f);
+                                    c.ConstantColumn(26);
+                                    c.RelativeColumn(0.9f);
+                                    c.RelativeColumn(0.9f);
+                                    c.RelativeColumn(0.9f);
                                     c.RelativeColumn(0.9f);
                                     c.RelativeColumn(1f);
-                                    c.ConstantColumn(34);
-                                    c.RelativeColumn(1.2f);
                                 });
 
                                 void HCell(string text, bool right = false)
                                 {
                                     var cell = t.Cell().Background(HeaderBg)
-                                        .Border(0.5f).BorderColor(Colors.Grey.Medium).Padding(4);
+                                        .Border(0.5f).BorderColor(Colors.Grey.Medium).Padding(3);
                                     var span = (right ? cell.AlignRight() : cell).Text(text);
-                                    span.Bold().FontSize(7).FontColor(Colors.White);
+                                    span.Bold().FontSize(6.5f).FontColor(Colors.White);
                                 }
 
                                 t.Header(hr =>
@@ -483,8 +516,13 @@ namespace DMS_BAPL_Data.Services.EstimateService
                                     HCell(isPart ? "Item Code" : "Labour Code");
                                     HCell("Description");
                                     HCell("HSN");
+                                    HCell("Issue Type");
                                     HCell(isPart ? "MRP" : "Rate", right: true);
                                     HCell("Qty", right: true);
+                                    HCell("Taxable", right: true);
+                                    HCell("CGST", right: true);
+                                    HCell("SGST", right: true);
+                                    HCell("IGST", right: true);
                                     HCell("Amount", right: true);
                                 });
 
@@ -492,16 +530,21 @@ namespace DMS_BAPL_Data.Services.EstimateService
                                 foreach (var l in lines)
                                 {
                                     IContainer Body(IContainer c) =>
-                                        c.Border(0.5f).BorderColor(Colors.Grey.Medium).Padding(4);
+                                        c.Border(0.5f).BorderColor(Colors.Grey.Medium).Padding(3);
 
-                                    Body(t.Cell()).Text(sr++.ToString()).FontSize(7);
-                                    Body(t.Cell()).Text(Val(l.ItemCode)).FontSize(7);
-                                    Body(t.Cell()).Text(Val(l.ItemDescription)).FontSize(7);
-                                    Body(t.Cell()).Text(Val(l.HsnCode)).FontSize(7);
+                                    Body(t.Cell()).Text(sr++.ToString()).FontSize(6.5f);
+                                    Body(t.Cell()).Text(Val(l.ItemCode)).FontSize(6.5f);
+                                    Body(t.Cell()).Text(Val(l.ItemDescription)).FontSize(6.5f);
+                                    Body(t.Cell()).Text(Val(l.HsnCode)).FontSize(6.5f);
+                                    Body(t.Cell()).Text(Val(l.IssueType)).FontSize(6.5f);
                                     Body(t.Cell()).AlignRight()
-                                        .Text(Money(isPart ? l.Mrp ?? l.Rate : l.Rate)).FontSize(7);
-                                    Body(t.Cell()).AlignRight().Text(l.Qty.ToString("0.##")).FontSize(7);
-                                    Body(t.Cell()).AlignRight().Text(Money(l.Amount)).FontSize(7);
+                                        .Text(Amt(isPart ? l.Mrp ?? l.Rate : l.Rate)).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(l.Qty.ToString("0.##")).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(Amt(l.TaxableAmount)).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(Amt(l.CgstAmount) + Pct(l.CgstPercent)).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(Amt(l.SgstAmount) + Pct(l.SgstPercent)).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(Amt(l.IgstAmount) + Pct(l.IgstPercent)).FontSize(6.5f);
+                                    Body(t.Cell()).AlignRight().Text(Amt(l.Amount)).FontSize(6.5f);
                                 }
                             });
 
@@ -514,6 +557,25 @@ namespace DMS_BAPL_Data.Services.EstimateService
 
                         RenderLineTable("PART DETAILS", m.Parts, m.TotalPartsAmount, isPart: true);
                         RenderLineTable("LABOUR DETAILS", m.Labour, m.TotalLabourAmount, isPart: false);
+
+                        // 01.01.2027 GST summary
+                        var allLines = m.Parts.Concat(m.Labour).ToList();
+                        col.Item().PaddingTop(7).AlignRight().Width(230).Border(0.5f).BorderColor(Colors.Grey.Medium).Padding(5).Column(sum =>
+                        {
+                            void SumRow(string label, decimal value)
+                            {
+                                sum.Item().Row(r =>
+                                {
+                                    r.RelativeItem().Text(label).FontSize(7.5f);
+                                    r.ConstantItem(100).AlignRight().Text(Money(value)).FontSize(7.5f);
+                                });
+                            }
+                            SumRow("Taxable Value", allLines.Sum(x => x.TaxableAmount));
+                            SumRow("CGST", allLines.Sum(x => x.CgstAmount));
+                            SumRow("SGST", allLines.Sum(x => x.SgstAmount));
+                            SumRow("IGST", allLines.Sum(x => x.IgstAmount));
+                            SumRow("Total GST", allLines.Sum(x => x.CgstAmount + x.SgstAmount + x.IgstAmount));
+                        });
 
                         col.Item().PaddingTop(7).Border(1).BorderColor(HeaderBg)
                             .Background(Colors.Grey.Lighten3).PaddingVertical(7).PaddingHorizontal(8)

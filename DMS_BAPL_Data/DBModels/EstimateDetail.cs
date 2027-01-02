@@ -37,5 +37,8 @@ public partial class EstimateDetail
 
     public decimal Amount { get; set; }
 
+    /// <summary>01.01.2027 Paid / U/W / FOC (column added by docs/13_vehicle_master_estimate.sql)</summary>
+    public string? IssueType { get; set; }
+
     public virtual EstimateHeader EstimateHeader { get; set; } = null!;
 }

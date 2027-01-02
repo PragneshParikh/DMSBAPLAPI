@@ -207,12 +207,23 @@ namespace DMS_BAPL_Api.Controllers
                 return StatusCode(500, new { success = false, message = ex.Message });
             }
         }
+        /// <summary>Non-admins always search as their own dealer; an admin may pass the estimate's dealer.</summary>
+        private string? ResolveDealer(string? requested)
+        {
+            bool isAdmin = GetUserInfoFromToken.GetUserGroup(HttpContext);
+            string tokenDealerCode = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext);
+            if (!isAdmin && !string.IsNullOrWhiteSpace(tokenDealerCode)) return tokenDealerCode;
+            return string.IsNullOrWhiteSpace(requested) ? (string.IsNullOrWhiteSpace(tokenDealerCode) ? null : tokenDealerCode) : requested.Trim();
+        }
+
         [HttpGet("search-parts")]
-        public async Task<IActionResult> SearchParts([FromQuery] string? query, [FromQuery] int maxResults = 20)
+        public async Task<IActionResult> SearchParts([FromQuery] string? query, [FromQuery] int maxResults = 20,
+            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null)
         {
             try
             {
-                var result = await _service.SearchPartsAsync(query ?? "", maxResults);
+                // 01.01.2027 Spares Item Master of this dealer; GST by dealer / customer state
+                var result = await _service.SearchPartsAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState);
                 return Ok(result);
             }
             catch (Exception ex)
@@ -222,11 +233,13 @@ namespace DMS_BAPL_Api.Controllers
         }
 
         [HttpGet("search-labour")]
-        public async Task<IActionResult> SearchLabour([FromQuery] string? query, [FromQuery] int maxResults = 20)
+        public async Task<IActionResult> SearchLabour([FromQuery] string? query, [FromQuery] int maxResults = 20,
+            [FromQuery] string? customerState = null, [FromQuery] string? dealerCode = null)
         {
             try
             {
-                var result = await _service.SearchLabourAsync(query ?? "", maxResults);
+                // 01.01.2027 Labour Rate Master (model-wise + part-wise); GST by dealer / customer state
+                var result = await _service.SearchLabourAsync(query ?? "", maxResults, ResolveDealer(dealerCode), customerState);
                 return Ok(result);
             }
             catch (Exception ex)
