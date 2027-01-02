@@ -139,6 +139,15 @@ namespace DMS_BAPL_Api.Controllers
                 });
             }
         }
+        /// <summary>02.01.2027 dealer code of a dealer / dealer-employee login; null for SuperAdmin / Admin / BG logins (see all rows)</summary>
+        private string? LoginDealerCode()
+        {
+            var roles = User.FindAll(System.Security.Claims.ClaimTypes.Role).Select(r => (r.Value ?? "").Trim().ToLowerInvariant()).ToList();
+            if (roles.Any(r => r is "superadmin" or "admin")) return null;
+            var dc = (User.FindFirst("DealerCode")?.Value ?? "").Trim();
+            return dc.Length == 0 ? null : dc;
+        }
+
         [HttpGet("GetLabourMasterPartwiseListApi")]
         [ProducesResponseType(typeof(PagedResponse<List<PartWiseLabourMasterRateViewModel>>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -148,6 +157,11 @@ namespace DMS_BAPL_Api.Controllers
             try
             {
                 var result = await _labourMasterRepo.GetLabourMasterPartwiseList(searchText);
+                // 02.01.2027 dealer / dealer employee: own dealer's rows + rows without a dealer (common rate for all)
+                var dc = LoginDealerCode();
+                if (dc != null && result != null)
+                    result = result.Where(x => string.IsNullOrWhiteSpace(x.DealerCode)
+                                            || x.DealerCode.Trim().Equals(dc, StringComparison.OrdinalIgnoreCase)).ToList();
                 return Ok(result);
             }
             catch (Exception ex)
@@ -253,6 +267,10 @@ namespace DMS_BAPL_Api.Controllers
                 else
                 {
                     var data = await _labourMasterRepo.GetLabourRateMasterExportDataAsync(oemModelName, cityTier);
+                    var loginDc = LoginDealerCode();   // 02.01.2027 same rows as the grid: own dealer + no dealer
+                    if (loginDc != null && data != null)
+                        data = data.Where(x => string.IsNullOrWhiteSpace(x.DealerCode)
+                                            || x.DealerCode.Trim().Equals(loginDc, StringComparison.OrdinalIgnoreCase)).ToList();
                     var sheet = workbook.Worksheets.Add("Partwise Labour Rate");
                     var headers = new[]
                     {

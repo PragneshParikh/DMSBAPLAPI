@@ -57,8 +57,10 @@ public partial class JobCardHeader
 
     public string? InwardType { get; set; }
 
-    /// <summary>30.12.2026 B2B job card priority = B2BPriorityMaster.Id (docs/11_jobcard_priority.sql)</summary>
-    public int? Priority { get; set; }
+    /// <summary>B2B job card priority NAME (Normal / High / Urgent = B2BPriorityMaster.PriorityName).
+    /// 02.01.2027 the column is nvarchar and the B2B job card (JobCardScanner) already stores names in it - was int? here,
+    /// which crashed the job card list ("Unable to cast String to Int32").</summary>
+    public string? Priority { get; set; }
 
     public bool? IsPdiSuccess { get; set; }
 

@@ -133,8 +133,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public bool? IsPdiSuccess { get; set; }
         public string? JobStatus { get; set; }
         public string? InwardType { get; set; } 
-        /// <summary>30.12.2026 B2B priority (B2BPriorityMaster.Id)</summary>
-        public int? Priority { get; set; }
+        /// <summary>B2B priority name (B2BPriorityMaster.PriorityName); 02.01.2027 string, same as the nvarchar column</summary>
+        public string? Priority { get; set; }
         public bool? IsDelete { get; set; }
         public string CreatedBy { get; set; } = null!;
         public DateTime CreatedDate { get; set; }

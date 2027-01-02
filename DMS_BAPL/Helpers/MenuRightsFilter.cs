@@ -33,6 +33,7 @@ namespace DMS_BAPL_Api.Security
     public sealed class MenuRightsFilter : IAsyncActionFilter
     {
         public const string MenuHeader = "X-Menu-Id";
+        public const string PathHeader = "X-Menu-Path";   // 02.01.2027 page route (e.g. /vehicle-transfer-report), sent with X-Menu-Id
 
         // cross-cutting controllers: used from the top bar / login / rights screens on every page
         private static readonly HashSet<string> SkipControllers = new(StringComparer.OrdinalIgnoreCase)
@@ -81,6 +82,8 @@ namespace DMS_BAPL_Api.Security
             await ScreenMap.EnsureAsync(http.RequestServices, http.RequestAborted);   // 29.12.2026 sub-screens use their page's actions
             var rights = await _resolver.GetAsync(http.User, http.RequestAborted);
             var perm = rights == null ? MenuPermission.All : rights.GetValueOrDefault(menuId);
+            if (rights != null && (perm & MenuPermission.View) == 0)
+                perm |= SamePageRights(rights, menuId, http.Request.Headers[PathHeader].FirstOrDefault());
             var needed = ad.MethodInfo.GetCustomAttributes(typeof(MenuActionAttribute), true).Cast<MenuActionAttribute>().FirstOrDefault()?.AnyOf
                       ?? ad.ControllerTypeInfo.GetCustomAttributes(typeof(MenuActionAttribute), true).Cast<MenuActionAttribute>().FirstOrDefault()?.AnyOf
                       ?? Infer(method, ad.ActionName + " " + (ad.AttributeRouteInfo?.Template ?? ""));
@@ -94,6 +97,39 @@ namespace DMS_BAPL_Api.Security
                 if (Refuse(ctx, ad, menuId, needed, $"You do not have permission to {Label(needed)} on this page.")) return;
             }
             await next();
+        }
+
+        /// <summary>
+        /// 02.01.2027 rights of the same page under another menu row, used only when the user has no View on the row the call
+        /// names. Covers: a sub-screen (add / edit page) whose own row was not ticked -> its page's rights; a page whose
+        /// Angular route id differs from the MenuMaster row the rights were saved on (same path) -> that row's rights.
+        /// Dealer employees (/employee-rights) are given pages only, so without this their add screens and some reports
+        /// answered 403 "You do not have access to this page." although the page shows in their menu.
+        /// </summary>
+        private static int SamePageRights(IReadOnlyDictionary<int, int> rights, int menuId, string? path)
+        {
+            var ids = new HashSet<int>();
+            var parent = ScreenMap.ParentOf(menuId);
+            if (parent.HasValue) ids.Add(parent.Value);
+            foreach (var id in ScreenMap.IdsOfPath(ScreenMap.PathOf(menuId))) ids.Add(id);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                // the route path and its first segment ("/b2bjobcards/12" -> "/b2bjobcards")
+                foreach (var id in ScreenMap.IdsOfPath(path)) ids.Add(id);
+                var first = ScreenMap.NormPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (first != null) foreach (var id in ScreenMap.IdsOfPath(first)) ids.Add(id);
+            }
+            ids.Remove(menuId);
+            var perm = 0;
+            foreach (var id in ids)
+            {
+                var p = rights.GetValueOrDefault(id);
+                if ((p & MenuPermission.View) != 0) perm |= p;
+                // a screen row found by path: its page's rights count too
+                var pp = ScreenMap.ParentOf(id);
+                if (pp.HasValue && (rights.GetValueOrDefault(pp.Value) & MenuPermission.View) != 0) perm |= rights.GetValueOrDefault(pp.Value);
+            }
+            return perm;
         }
 
         /// <summary>
