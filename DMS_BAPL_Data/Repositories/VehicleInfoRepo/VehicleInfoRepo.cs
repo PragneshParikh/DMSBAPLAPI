@@ -111,6 +111,17 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
             if (vehicleInfo == null)
                 return null;
 
+            // 01.01.2027 insurance = newest sale bill detail (VDN form / Vehicle Info Update) or dbo.ChassisInsurance
+            var liveIns = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetInsuranceAsync(_context, new[] { vehicleInfo.VehicleDetails.ChassisNo });
+            if (liveIns.TryGetValue(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Key(vehicleInfo.VehicleDetails.ChassisNo), out var ins))
+            {
+                vehicleInfo.VehicleDetails.PolicyNo = ins.InsNo ?? string.Empty;
+                vehicleInfo.VehicleDetails.InsuranceDate = ins.InsStartDate;
+                vehicleInfo.VehicleDetails.PolicyExpiryDate = ins.InsExpDate;
+                vehicleInfo.VehicleDetails.InsuranceCompanyId = ins.InsuranceLedgerId;
+                vehicleInfo.VehicleDetails.InsuranceCompany = ins.InsuranceCompany ?? string.Empty;
+            }
+
             var jobCardCustomer = await _context.JobCardCustomers
                 .AsNoTracking()
                 .Where(customer => customer.ChassisNo == vehicleInfo.VehicleDetails.ChassisNo)
@@ -288,221 +299,105 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
             return vehicleInfo;
         }
 
+        /// <summary>
+        /// 01.01.2027 Vehicle Info Update save. Only a slot whose number really changed is written (before, every save
+        /// stamped every slot, so "which battery was changed last" could not be known); each change goes to
+        /// dbo.ChassisComponentLog and the job card / estimate then show that slot (e.g. Battery 3 replaced last).
+        /// Insurance: the newest sale bill detail (same record as the VDN form) or, without a DMS sale bill,
+        /// dbo.ChassisInsurance. Reg No: ChassisDetails + the newest sale bill detail.
+        /// </summary>
         public async Task UpdateVehicleInfo(UpdateVehicleInfoViewModel model)
         {
+            if (string.IsNullOrWhiteSpace(model?.ChassisNo)) return;
+            model.ChassisNo = model.ChassisNo.Trim();
+            const string who = "Admin";
             var chassis = await _context.ChassisDetails.FirstOrDefaultAsync(x => x.ChassisNo == model.ChassisNo);
-            var saleBill = await _context.VehicleSaleBillDetails.FirstOrDefaultAsync(x => x.ChassisNo == model.ChassisNo);
+            var saleBill = await (from d in _context.VehicleSaleBillDetails
+                                  join h in _context.VehicleSaleBillHeaders on d.VehicleSaleBillId equals h.Id
+                                  where d.ChassisNo == model.ChassisNo && !h.IsDeleted
+                                  orderby (d.UpdatedDate ?? d.CreatedDate) descending, d.Id descending
+                                  select d).FirstOrDefaultAsync();
             var orderRows = new Dictionary<int, ChassisBatteryDetail>();
             var chassisRows = await _context.ChassisBatteryDetails.Where(x => x.ChassisNo == model.ChassisNo).ToListAsync();
-            bool saleBillUpdated = false;
+            var changes = new List<(string Type, int Slot, string? Old, string? New)>();
+            static bool Same(string? a, string? b) => DMS_BAPL_Data.Helpers.VehicleMasterHelper.Norm(a) == DMS_BAPL_Data.Helpers.VehicleMasterHelper.Norm(b);
+            static bool SameText(string? a, string? b) => (a ?? "").Trim() == (b ?? "").Trim();
 
             // Batteries
-            foreach (var battery in model.Batteries)
+            foreach (var battery in model.Batteries.Where(x => !string.IsNullOrWhiteSpace(x.BatteryNo)))
             {
-                var row = await GetOrCreateOrderRow(model.ChassisNo, battery.OrderNo, chassisRows, orderRows); 
+                var cur = DMS_BAPL_Data.Helpers.VehicleMasterHelper.Slots(chassisRows, x => x.BatteryNo, x => x.BatteryOrderNo);
+                cur.TryGetValue(battery.OrderNo, out var curRow);
+                bool noChanged = !Same(curRow?.BatteryNo, battery.BatteryNo);
+                bool infoChanged = curRow == null || !SameText(curRow.BatteryCapacity, battery.BatteryCapacity)
+                    || !SameText(curRow.BatteryChemical, battery.BatteryChemical) || !SameText(curRow.BatteryMake, battery.BatteryMake);
+                if (!noChanged && !infoChanged) continue;
 
-
-                if (row != null)
+                var row = await GetOrCreateOrderRow(model.ChassisNo, battery.OrderNo, chassisRows, orderRows);
+                row.BatteryOrderNo = battery.OrderNo;
+                row.BatteryNo = battery.BatteryNo!.Trim();
+                row.BatteryCapacity = battery.BatteryCapacity;
+                row.BatteryChemical = battery.BatteryChemical;
+                row.BatteryMake = battery.BatteryMake;
+                row.UpdatedDate = DateTime.Now;
+                row.UpdatedBy = who;
+                if (noChanged) changes.Add((DMS_BAPL_Data.Helpers.VehicleMasterHelper.Battery, battery.OrderNo, curRow?.BatteryNo, battery.BatteryNo));
+                if (battery.OrderNo == 1 && saleBill != null)
                 {
-                    row.BatteryNo = battery.BatteryNo;
-                    row.BatteryCapacity = battery.BatteryCapacity;
-                    row.BatteryChemical = battery.BatteryChemical;
-                    row.BatteryOrderNo =battery.OrderNo;
-                    row.BatteryMake = battery.BatteryMake;
-                    row.UpdatedDate = DateTime.Now;
-                    row.UpdatedBy = "Admin";
-                    if (battery.OrderNo == 1 && saleBill != null)
-                    {
-                        saleBill.Battery = battery.BatteryNo;
-                        saleBillUpdated = true;
-                        saleBill.BatteryCapacity = battery.BatteryCapacity;
-                        saleBill.BatteryChemical = battery.BatteryChemical;
-                        saleBill.BatteryMake = battery.BatteryMake;
-                    }
-                }
-                else
-                {
-                    _context.ChassisBatteryDetails.Add(new ChassisBatteryDetail
-                    {
-                        ChassisNo = model.ChassisNo,
-                        BatteryOrderNo = battery.OrderNo,
-                        BatteryNo = battery.BatteryNo,
-                        BatteryCapacity = battery.BatteryCapacity,
-                        BatteryChemical = battery.BatteryChemical,
-                        BatteryMake = battery.BatteryMake,
-                        CreatedDate = DateTime.Now,
-                        CreatedBy = "Admin"
-                    });
+                    saleBill.Battery = battery.BatteryNo;
+                    saleBill.BatteryCapacity = battery.BatteryCapacity;
+                    saleBill.BatteryChemical = battery.BatteryChemical;
+                    saleBill.BatteryMake = battery.BatteryMake;
                 }
             }
 
-            // Motors
-            foreach (var motor in model.Motors)
+            // Motors / chargers / controllers / converters - same rule: only a changed slot is written and logged
+            async Task PutAsync(List<ComponentUpdateViewModel> items, string type,
+                Func<ChassisBatteryDetail, string?> get, Action<ChassisBatteryDetail, string> set,
+                Func<ChassisBatteryDetail, int?> slot, Action<ChassisBatteryDetail, int> setSlot, Action<string>? saleBillSlot1)
             {
-                var row = await GetOrCreateOrderRow(model.ChassisNo, motor.OrderNo, chassisRows, orderRows);
-
-                if (row != null)
+                foreach (var item in items.Where(x => !string.IsNullOrWhiteSpace(x.ComponentNo)))
                 {
-                    row.MotorOrderNo = motor.OrderNo;
-                    row.MotorNo = motor.ComponentNo;
+                    var old = DMS_BAPL_Data.Helpers.VehicleMasterHelper.SlotValue(chassisRows, get, slot, item.OrderNo);
+                    if (Same(old, item.ComponentNo)) continue;
+                    var row = await GetOrCreateOrderRow(model.ChassisNo, item.OrderNo, chassisRows, orderRows);
+                    setSlot(row, item.OrderNo);
+                    set(row, item.ComponentNo!.Trim());
                     row.UpdatedDate = DateTime.Now;
-                    row.UpdatedBy = "Admin";
-                    //if (motor.OrderNo == 1 && saleBill != null)
-                    //{
-                    //    saleBill.M = battery.BatteryNo;
-                    //    saleBillUpdated = true;
-                    //}
-                }
-                else
-                {
-                    _context.ChassisBatteryDetails.Add(new ChassisBatteryDetail
-                    {
-                        ChassisNo = model.ChassisNo,
-                        MotorOrderNo = motor.OrderNo,
-                        MotorNo = motor.ComponentNo,
-                        CreatedDate = DateTime.Now,
-                        CreatedBy = "Admin"
-                    });
+                    row.UpdatedBy = who;
+                    changes.Add((type, item.OrderNo, old, item.ComponentNo));
+                    if (item.OrderNo == 1) saleBillSlot1?.Invoke(item.ComponentNo!.Trim());
                 }
             }
+            await PutAsync(model.Motors, DMS_BAPL_Data.Helpers.VehicleMasterHelper.Motor, x => x.MotorNo, (x, v) => x.MotorNo = v,
+                x => x.MotorOrderNo, (x, n) => x.MotorOrderNo = n, null);
+            await PutAsync(model.Chargers, DMS_BAPL_Data.Helpers.VehicleMasterHelper.Charger, x => x.ChargerNo, (x, v) => x.ChargerNo = v,
+                x => x.ChargerOrderNo, (x, n) => x.ChargerOrderNo = n, v => { if (saleBill != null) saleBill.ChargerNo = v; });
+            await PutAsync(model.Controllers, DMS_BAPL_Data.Helpers.VehicleMasterHelper.Controller, x => x.ControllerNo, (x, v) => x.ControllerNo = v,
+                x => x.ControllerOrderNo, (x, n) => x.ControllerOrderNo = n, v => { if (saleBill != null) saleBill.ControllerNo = v; });
+            // 31.12.2026 converter slot was written into ControllerOrderNo (converter slot lost) - fixed
+            await PutAsync(model.Converters, DMS_BAPL_Data.Helpers.VehicleMasterHelper.Converter, x => x.ConverterNo, (x, v) => x.ConverterNo = v,
+                x => x.ConverterOrderNo, (x, n) => x.ConverterOrderNo = n, v => { if (saleBill != null) saleBill.ConvertorNo = v; });
 
-            // Chargers
-            foreach (var charger in model.Chargers)
+            // Reg No: chassis master + sale bill detail (empty never clears it)
+            var regNo = string.IsNullOrWhiteSpace(model.RegNo) ? null : model.RegNo.Trim();
+            if (regNo != null && chassis != null && !Same(chassis.RegNo, regNo))
             {
-                var row = await GetOrCreateOrderRow(model.ChassisNo, charger.OrderNo, chassisRows, orderRows);
-
-                if (row != null)
-                {
-                    row.ChargerOrderNo = charger.OrderNo;
-                    row.ChargerNo = charger.ComponentNo;
-                    row.UpdatedDate = DateTime.Now;
-                    row.UpdatedBy = "Admin";
-                    if (charger.OrderNo == 1 && saleBill != null)
-                    {
-                        saleBill.ChargerNo = charger.ComponentNo;
-                        saleBillUpdated = true;
-                    }
-                }
-                else
-                {
-                    _context.ChassisBatteryDetails.Add(new ChassisBatteryDetail
-                    {
-                        ChassisNo = model.ChassisNo,
-                        ChargerOrderNo = charger.OrderNo,
-                        ChargerNo = charger.ComponentNo,
-                        CreatedDate = DateTime.Now,
-                        CreatedBy = "Admin"
-                    });
-                }
-            }
-
-            // Controllers
-            foreach (var controller in model.Controllers)
-            {
-                var row = await GetOrCreateOrderRow(model.ChassisNo, controller.OrderNo, chassisRows, orderRows);
-
-                if (row != null)
-                {
-                    row.ControllerOrderNo = controller.OrderNo;
-                    row.ControllerNo = controller.ComponentNo;
-                    row.UpdatedDate = DateTime.Now;
-                    row.UpdatedBy = "Admin";
-                    if (controller.OrderNo == 1 && saleBill != null)
-                    {
-                        saleBill.ControllerNo = controller.ComponentNo;
-                        saleBillUpdated = true;
-                    }
-                }
-                else
-                {
-                    _context.ChassisBatteryDetails.Add(new ChassisBatteryDetail
-                    {
-                        ChassisNo = model.ChassisNo,
-                        ControllerOrderNo = controller.OrderNo,
-                        ControllerNo = controller.ComponentNo,
-                        CreatedDate = DateTime.Now,
-                        CreatedBy = "Admin"
-                    });
-                }
-            }
-
-            // Converters
-            foreach (var converter in model.Converters)
-            {
-                var row = await GetOrCreateOrderRow(model.ChassisNo, converter.OrderNo, chassisRows, orderRows);
-
-                if (row != null)
-                {
-                    row.ControllerOrderNo = converter.OrderNo;
-                    row.ConverterNo = converter.ComponentNo;
-                    row.UpdatedDate = DateTime.Now;
-                    row.UpdatedBy = "Admin";
-                    if (converter.OrderNo == 1 && saleBill != null)
-                    {
-                        saleBill.ConvertorNo = converter.ComponentNo;
-                        saleBillUpdated = true;
-                    }
-                }
-                else
-                {
-                    _context.ChassisBatteryDetails.Add(new ChassisBatteryDetail
-                    {
-                        ChassisNo = model.ChassisNo,
-                        ConverterOrderNo = converter.OrderNo,
-                        ConverterNo = converter.ComponentNo,
-                        CreatedDate = DateTime.Now,
-                        CreatedBy = "Admin"
-                    });
-                }
-            }
-
-
-            if (chassis != null && chassis.RegNo != model.RegNo)
-            {
-                chassis.RegNo = model.RegNo;
+                chassis.RegNo = regNo;
                 chassis.UpdatedDate = DateTime.Now;
-                chassis.UpdatedBy = "Admin";
+                chassis.UpdatedBy = who;
             }
-            if (saleBill != null)
+            if (regNo != null && saleBill != null && !Same(saleBill.RegNo, regNo))
             {
-                bool isUpdated = false;
-
-                if (saleBill.RegNo != model.RegNo)
-                {
-                    saleBill.RegNo = model.RegNo;
-                    isUpdated = true;
-                }
-
-                if (saleBill.InsNo != model.InsuranceNo)
-                {
-                    saleBill.InsNo = model.InsuranceNo;
-                    isUpdated = true;
-                }
-
-                if (saleBill.InsStartDate != model.InsuranceStartDate)
-                {
-                    saleBill.InsStartDate = model.InsuranceStartDate;
-                    isUpdated = true;
-                }
-
-                if (saleBill.InsExpDate != model.InsuranceExpiryDate)
-                {
-                    saleBill.InsExpDate = model.InsuranceExpiryDate;
-                    isUpdated = true;
-                }
-
-                if (saleBill.InsuranceLedgerId != model.InsuranceCompany)
-                {
-                    saleBill.InsuranceLedgerId = model.InsuranceCompany;
-                    isUpdated = true;
-                }
-
-                if (isUpdated)
-                {
-                    saleBill.UpdatedDate = DateTime.Now;
-                    saleBill.UpdatedBy = "Admin";
-                }
+                saleBill.RegNo = regNo;
+                saleBill.UpdatedDate = DateTime.Now;
+                saleBill.UpdatedBy = who;
             }
+
+            // Insurance (same record the VDN form writes)
+            await DMS_BAPL_Data.Helpers.VehicleMasterHelper.SaveInsuranceAsync(_context, model.ChassisNo,
+                string.IsNullOrWhiteSpace(model.InsuranceNo) ? null : model.InsuranceNo.Trim(),
+                model.InsuranceStartDate, model.InsuranceExpiryDate, model.InsuranceCompany, who);
 
             if (!string.IsNullOrWhiteSpace(model.CustomerAltMobile))
             {
@@ -518,11 +413,14 @@ namespace DMS_BAPL_Data.Repositories.VehicleInfoRepo
                         ledger.AlternateMobileNo = model.CustomerAltMobile;
 
                         ledger.UpdatedDate = DateTime.Now;
-                        ledger.UpdatedBy = "Admin";
+                        ledger.UpdatedBy = who;
                     }
                 }
             }
             await _context.SaveChangesAsync();
+
+            foreach (var c in changes)
+                await DMS_BAPL_Data.Helpers.VehicleMasterHelper.LogChangeAsync(_context, model.ChassisNo, c.Type, c.Slot, c.Old, c.New, who, "VehicleInfo");
         }
 
         private async Task<ChassisBatteryDetail> GetOrCreateOrderRow(

@@ -65,6 +65,12 @@ namespace DMS_BAPL_Utils.ViewModels
         public List<ComponentViewModel> Converters { get; set; } = new();
         public List<ComponentViewModel> Controllers { get; set; } = new();
         public List<ComponentViewModel> Motors { get; set; } = new();
+        // 01.01.2027 slot changed last per type = the one the job card / estimate shows
+        public int? LatestBatterySlot { get; set; }
+        public int? LatestMotorSlot { get; set; }
+        public int? LatestChargerSlot { get; set; }
+        public int? LatestControllerSlot { get; set; }
+        public int? LatestConverterSlot { get; set; }
     }
     public class BatteryViewModel
     {

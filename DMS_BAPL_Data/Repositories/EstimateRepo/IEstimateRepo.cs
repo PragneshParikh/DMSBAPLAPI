@@ -11,6 +11,8 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
         Task<EstimateHeader?> GetByIdAsync(int id);
         Task<EstimatePagedResponse> GetAllAsync(EstimateFilterModel filter);
         Task UpdateAsync(EstimateHeader entity);
+        /// <summary>02.01.2027 deletes estimate lines removed on screen (removing them from the collection only broke the save)</summary>
+        void RemoveDetails(IEnumerable<EstimateDetail> details);
         Task<bool> DeleteAsync(int id);
         Task<string?> GetLastEstimationNoAsync();
         Task<List<JobTypeDropdownItem>> GetJobTypesAsync();
@@ -18,6 +20,10 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
         Task<List<string>> GetEstimationNumbersAsync(string? dealerCode);
         Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults = 20);
         Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults = 20);
+        // 01.01.2027 parts from the Spares Item Master, labour from the Labour Rate Master (model-wise + part-wise);
+        // GST = CGST+SGST (same state) or IGST (other state) from the dealer's and customer's state
+        Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState);
+        Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState);
 
         Task<EstimatePrintViewModel?> GetEstimatePrintDataAsync(int id);
     }

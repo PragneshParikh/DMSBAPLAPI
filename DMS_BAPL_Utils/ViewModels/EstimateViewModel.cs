@@ -20,6 +20,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public decimal SgstPercent { get; set; }
         public decimal IgstPercent { get; set; }
         public decimal Amount { get; set; }
+        /// <summary>01.01.2027 Paid / U/W / FOC</summary>
+        public string? IssueType { get; set; }
     }
 
     // ═════════════════════════════════════════════════════════════════
@@ -123,6 +125,8 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public string? ItemCode { get; set; }
         public string? ItemDescription { get; set; }
+        public string? ItemName { get; set; }
+        public string? HsnCode { get; set; }
         public decimal Rate { get; set; }
         public decimal CgstPercent { get; set; }
         public decimal SgstPercent { get; set; }
@@ -139,6 +143,9 @@ namespace DMS_BAPL_Utils.ViewModels
     {
         public string? LabourCode { get; set; }
         public string? LabourDescription { get; set; }
+        public string? HsnCode { get; set; }
+        /// <summary>Model-wise (Labour Rate Master) or Part-wise</summary>
+        public string? Source { get; set; }
         public decimal Rate { get; set; }
         public decimal CgstPercent { get; set; }
         public decimal SgstPercent { get; set; }
@@ -162,6 +169,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public decimal IgstPercent { get; set; }
         public decimal IgstAmount { get; set; }
         public decimal Amount { get; set; }
+        public string? IssueType { get; set; }
+        public decimal TaxableAmount { get; set; }
     }
 
     public class EstimatePrintViewModel
@@ -174,6 +183,8 @@ namespace DMS_BAPL_Utils.ViewModels
         public string? DealerGstin { get; set; }
         public string? DealerPan { get; set; }
         public string? DealerTradeCertNo { get; set; }
+        public string? DealerState { get; set; }
+        public string? InsuranceExpDate { get; set; }
         public string? EstimationNo { get; set; }
         public int? JobCardNo { get; set; }
         public DateTime EstimateDate { get; set; }

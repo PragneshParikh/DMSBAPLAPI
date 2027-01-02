@@ -51,6 +51,7 @@ namespace DMS_BAPL_Data.Services.MenuMasterAdminService
         Task DeleteAsync(int id);
         Task<List<MenuAdminRoleVM>> GetRolesAsync(int subMenuId);
         Task SaveRolesAsync(int subMenuId, List<MenuAdminRoleVM> roles, string userId);
+        Task SetActiveAsync(int id, bool isActive, string userId);
     }
 
     /// <summary>
@@ -146,6 +147,17 @@ namespace DMS_BAPL_Data.Services.MenuMasterAdminService
             }
             await tx.CommitAsync();
             return (await GetAllAsync()).First(r => r.Id == id);
+        }
+
+        /// <summary>02.01.2027 Active / Inactive menu (sidebar only; rights stay as they are)</summary>
+        public async Task SetActiveAsync(int id, bool isActive, string userId)
+        {
+            var entity = await _context.MenuMasters.FirstOrDefaultAsync(m => m.Id == id)
+                ?? throw new ArgumentException("Menu not found.");
+            entity.IsActive = isActive;
+            entity.UpdatedBy = userId;
+            entity.UpdatedDate = DateTime.Now;
+            await _context.SaveChangesAsync();
         }
 
         public async Task DeleteAsync(int id)

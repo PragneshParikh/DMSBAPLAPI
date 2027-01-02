@@ -82,6 +82,11 @@ namespace DMS_BAPL_Utils.ViewModels
         public DateTime? OpenJobDate { get; set; }
         public string? OpenJobDealer { get; set; }
         public bool OpenJobInDms { get; set; }
+        // 01.01.2027 insurance from the VDN form / Vehicle Info Update (job card, estimate)
+        public string? InsNo { get; set; }
+        public DateTime? InsStartDate { get; set; }
+        public int? InsuranceLedgerId { get; set; }
+        public string? InsuranceCompany { get; set; }
     }
     public class JobSourceViewModel
     {

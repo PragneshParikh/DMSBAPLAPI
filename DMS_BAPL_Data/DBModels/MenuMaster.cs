@@ -21,6 +21,10 @@ public partial class MenuMaster
     /// Role Menu Rights, never shown in the sidebar. Column added by docs/08_screen_rights.sql.</summary>
     public bool IsScreen { get; set; }
 
+    /// <summary>02.01.2027 inactive = not shown in the sidebar for anyone (SuperAdmin too); rights are kept.
+    /// Column added by docs/14_menu_active.sql. Set in Role Menu Rights (Active switch).</summary>
+    public bool IsActive { get; set; } = true;
+
     public string CreatedBy { get; set; } = null!;
 
     public DateTime CreatedDate { get; set; }
