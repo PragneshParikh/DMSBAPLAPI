@@ -4940,6 +4940,7 @@
 
 
 using Microsoft.EntityFrameworkCore;
+using DMS_BAPL_Data.Helpers;
 using System;
 using System.Collections.Generic;
 using DMS_BAPL_Data.Middleware;
@@ -4950,13 +4951,18 @@ namespace DMS_BAPL_Data.DBModels;
 
 public partial class BapldmsvadContext : DbContext
 {
+    private readonly IDealerDataScope? _dealerDataScope;
+
     public BapldmsvadContext()
     {
     }
 
-    public BapldmsvadContext(DbContextOptions<BapldmsvadContext> options)
+    public BapldmsvadContext(
+        DbContextOptions<BapldmsvadContext> options,
+        IDealerDataScope? dealerDataScope = null)
         : base(options)
     {
+        _dealerDataScope = dealerDataScope;
     }
 
     public virtual DbSet<AggregateTaxCode> AggregateTaxCodes { get; set; }
@@ -6175,6 +6181,7 @@ public partial class BapldmsvadContext : DbContext
                 .HasColumnType("datetime");
             entity.Property(e => e.DepartmentName).HasMaxLength(150);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
+            entity.Property(e => e.IsBgEmployeeApplicable).HasDefaultValue(false);
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
             entity.Property(e => e.ModifiedDate).HasColumnType("datetime");
         });

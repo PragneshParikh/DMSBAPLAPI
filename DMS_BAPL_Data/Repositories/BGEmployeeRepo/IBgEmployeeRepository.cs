@@ -1,6 +1,7 @@
 ﻿using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Utils.ViewModels;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
@@ -27,6 +28,9 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
         Task<IEnumerable<BgEmployeeRoleMapping>> GetRoleMappings(int employeeId);
 
         Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView();
+        Task<IReadOnlyList<BgEmployeeHierarchyEmployeeViewModel>?> GetReportingHierarchyForEmail(
+            string email,
+            CancellationToken cancellationToken);
         Task<ActingManagerViewDto?> GetActingManager(int employeeId);
         Task SaveActingManager(
             int employeeId,

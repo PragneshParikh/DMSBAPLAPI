@@ -22,7 +22,7 @@ namespace DMS_BAPL_Api.Controllers
         [ProducesResponseType(typeof(IEnumerable<DepartmentMaster>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<IEnumerable<DepartmentMaster>>> Get()
+        public async Task<ActionResult<IEnumerable<DepartmentMaster>>> Get([FromQuery] bool bgEmployeeOnly = false)
         {
             try
             {
@@ -32,6 +32,8 @@ namespace DMS_BAPL_Api.Controllers
                     return Unauthorized("User not authorized");
 
                 var department = await _departmentServie.Get();
+                if (bgEmployeeOnly)
+                    department = department.Where(item => item.IsActive && item.IsBgEmployeeApplicable);
 
                 return Ok(department);
             }

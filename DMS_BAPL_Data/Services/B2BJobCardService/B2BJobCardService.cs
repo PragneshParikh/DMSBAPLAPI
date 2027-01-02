@@ -715,8 +715,14 @@ WHERE EXISTS (SELECT 1 FROM dbo.MaterialTransferDocs m WHERE m.JobCardId = j.Id 
             if (jc == null) throw new B2BNotFoundException("B2B job card not found.");
             if (!caller.IsAdmin)
             {
-                var dealer = await ResolveDealerAsync(caller, null, true, ct);
-                if (jc.DealerId != dealer!.Id) throw new B2BNotFoundException("B2B job card not found.");
+                var allowedCodes = (caller.DealerCode ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var actualCode = jc.Dealer?.BaplDmsDealerCode ?? jc.Dealer?.Code;
+                if (string.IsNullOrWhiteSpace(actualCode) ||
+                    !allowedCodes.Contains(actualCode, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new B2BNotFoundException("B2B job card not found.");
+                }
             }
             return jc;
         }

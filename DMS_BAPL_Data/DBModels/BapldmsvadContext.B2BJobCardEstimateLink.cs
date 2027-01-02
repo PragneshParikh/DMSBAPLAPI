@@ -22,5 +22,7 @@ public partial class BapldmsvadContext
                 .HasForeignKey(x => x.EstimateId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+
+        ConfigureDealerScopeFilters(modelBuilder);
     }
 }

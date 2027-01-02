@@ -236,7 +236,7 @@ public sealed class SupportTicketService(
         var isSupportAgent = !isAdmin &&
             (await repository.IsAssignableUserAsync(userId, cancellationToken) ||
              await repository.HasAnyDealerChallanAccessAsync(userId, cancellationToken));
-        if (isEmployee && !isAdmin && !isSupportAgent)
+        if (isEmployee && !isAdmin && !isSupportAgent && string.IsNullOrWhiteSpace(dealerCode))
             throw new SupportTicketValidationException(
                 "This employee account is not mapped to an active ticket hierarchy. Check the BG Employee Master email, department, designation, and reporting links.");
         if (!isAdmin && !string.IsNullOrWhiteSpace(dealerCode))

@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading.Tasks;
 using ClosedXML.Excel;
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Utils.Helpers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -42,12 +43,6 @@ namespace DMSBAPLAPI.Controllers
             return roles.Any(r =>
                 r.Contains("SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
                 r.Contains("Admin", StringComparison.OrdinalIgnoreCase));
-        }
-
-        private string? GetUserDealerCode()
-        {
-            return User.FindFirst("DealerCode")?.Value?.Trim()
-                ?? User.FindFirst("dealerCode")?.Value?.Trim();
         }
 
         private string GetCurrentUserName()
@@ -486,13 +481,13 @@ namespace DMSBAPLAPI.Controllers
             }
             else
             {
-                var userDealer = GetUserDealerCode();
-                if (string.IsNullOrWhiteSpace(userDealer))
+                var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+                if (allowedDealerCodes.Count == 0)
                 {
                     unauthorizedMsg = "Dealer code not found for user";
                     return query.Where(_ => false);
                 }
-                query = query.Where(x => x.DealerCode == userDealer);
+                query = query.Where(x => x.DealerCode != null && allowedDealerCodes.Contains(x.DealerCode));
             }
 
             if (fromDate.HasValue)

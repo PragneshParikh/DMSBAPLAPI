@@ -1,5 +1,7 @@
 ﻿using System.Security.Claims;
+using System.Linq.Expressions;
 using DMS_BAPL_Data.DBModels;
+using DMS_BAPL_Data.Helpers;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,13 +13,17 @@ namespace DMS_BAPL_Api.Controllers
     {
         private readonly BapldmsvadContext _context;
         private readonly ILogger<B2BHistoricalMaterialTransferController> _logger;
+        private readonly IDealerDataScope _dealerDataScope;
+        private Task<Guid[]>? _allowedDealerIdsTask;
 
         public B2BHistoricalMaterialTransferController(
             BapldmsvadContext context,
-            ILogger<B2BHistoricalMaterialTransferController> logger)
+            ILogger<B2BHistoricalMaterialTransferController> logger,
+            IDealerDataScope dealerDataScope)
         {
             _context = context;
             _logger = logger;
+            _dealerDataScope = dealerDataScope;
         }
 
         private bool IsAdmin()
@@ -33,6 +39,15 @@ namespace DMS_BAPL_Api.Controllers
                 return (null, false);
 
             var value = dealerId.Trim();
+            var allowedDealerIds = await GetAllowedDealerIdsAsync();
+            if (_dealerDataScope.IsRestricted &&
+                (Guid.TryParse(value, out var requestedGuid)
+                    ? !allowedDealerIds.Contains(requestedGuid)
+                    : !_dealerDataScope.DealerCodes.Contains(value, StringComparer.OrdinalIgnoreCase)))
+            {
+                return (null, false);
+            }
+
             if (Guid.TryParse(value, out var parsedGuid))
                 return parsedGuid == Guid.Empty ? (null, false) : (parsedGuid, true);
 
@@ -54,6 +69,40 @@ namespace DMS_BAPL_Api.Controllers
                 .FirstOrDefaultAsync();
 
             return (resolvedGuid, true);
+        }
+
+        private Task<Guid[]> GetAllowedDealerIdsAsync() =>
+            _allowedDealerIdsTask ??= LoadAllowedDealerIdsAsync();
+
+        private async Task<Guid[]> LoadAllowedDealerIdsAsync()
+        {
+            if (!_dealerDataScope.IsRestricted || _dealerDataScope.DealerCodes.Count == 0)
+                return Array.Empty<Guid>();
+
+            var document = Expression.Parameter(typeof(B2BMaterialTransferDoc), "document");
+            Expression matches = Expression.Constant(false);
+            foreach (var code in _dealerDataScope.DealerCodes.Where(code => !string.IsNullOrWhiteSpace(code)))
+            {
+                var location = Expression.Property(document, nameof(B2BMaterialTransferDoc.Location));
+                var transferNumber = Expression.Property(document, nameof(B2BMaterialTransferDoc.TransferNumber));
+                var locationMatch = Expression.AndAlso(
+                    Expression.NotEqual(location, Expression.Constant(null, typeof(string))),
+                    Expression.Call(location, nameof(string.StartsWith), Type.EmptyTypes, Expression.Constant(code)));
+                var prefix = Expression.Constant($"MT-{code}-");
+                var transferMatch = Expression.AndAlso(
+                    Expression.NotEqual(transferNumber, Expression.Constant(null, typeof(string))),
+                    Expression.Call(transferNumber, nameof(string.StartsWith), Type.EmptyTypes, prefix));
+                matches = Expression.OrElse(matches, Expression.OrElse(locationMatch, transferMatch));
+            }
+
+            var predicate = Expression.Lambda<Func<B2BMaterialTransferDoc, bool>>(matches, document);
+            return await _context.B2BMaterialTransferDocs
+                .AsNoTracking()
+                .Where(doc => doc.DealerId.HasValue)
+                .Where(predicate)
+                .Select(doc => doc.DealerId!.Value)
+                .Distinct()
+                .ToArrayAsync();
         }
 
         [HttpGet("list")]
@@ -82,6 +131,9 @@ namespace DMS_BAPL_Api.Controllers
                 DateTime? toExclusive = toDate?.Date.AddDays(1);
 
                 var query = _context.B2BMaterialTransferDocs.AsNoTracking();
+                var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                if (_dealerDataScope.IsRestricted)
+                    query = query.Where(doc => allowedDealerIds.Contains(doc.DealerId ?? Guid.Empty));
 
                 if (from.HasValue)
                     query = query.Where(h => h.TransferDate >= from.Value);
@@ -145,9 +197,21 @@ namespace DMS_BAPL_Api.Controllers
                 if (docIds == null || docIds.Length == 0)
                     return Ok(new { items = new List<object>() });
 
+                var accessibleDocIds = docIds.AsQueryable();
+                if (_dealerDataScope.IsRestricted)
+                {
+                    var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                    accessibleDocIds = _context.B2BMaterialTransferDocs
+                        .AsNoTracking()
+                        .Where(doc => allowedDealerIds.Contains(doc.DealerId ?? Guid.Empty) &&
+                                      docIds.Contains(doc.Id))
+                        .Select(doc => doc.Id);
+                }
+
+                var accessibleIds = await accessibleDocIds.ToArrayAsync();
                 var items = await _context.B2BMaterialTransferDocItems
                     .AsNoTracking()
-                    .Where(i => docIds.Contains(i.MaterialTransferDocId))
+                    .Where(i => accessibleIds.Contains(i.MaterialTransferDocId))
                     .Select(i => new
                     {
                         i.Id,
@@ -203,6 +267,9 @@ namespace DMS_BAPL_Api.Controllers
                 DateTime? toExclusive = toDate?.Date.AddDays(1);
 
                 var docQuery = _context.B2BMaterialTransferDocs.AsNoTracking();
+                var allowedDealerIds = await GetAllowedDealerIdsAsync();
+                if (_dealerDataScope.IsRestricted)
+                    docQuery = docQuery.Where(doc => allowedDealerIds.Contains(doc.DealerId ?? Guid.Empty));
 
                 if (from.HasValue)
                     docQuery = docQuery.Where(h => h.TransferDate >= from.Value);

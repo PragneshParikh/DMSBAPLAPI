@@ -2,13 +2,14 @@
 using DMS_BAPL_Utils.ViewModels;
 using Microsoft.AspNetCore.Identity;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Services.RoleService
 {
     public interface IRoleService
     {
-        Task<IEnumerable<AspNetRole>> GetRoles();
+        Task<IEnumerable<AspNetRole>> GetRoles(CancellationToken cancellationToken);
         Task<IdentityResult> CreateRoleWithCategory(RoleWithCategoryViewModel model);
         Task<List<RoleCategoryMapping>> GetAllMappings();
         Task<bool> UpdateMapping(int id, string roleName, string? category);

@@ -1,0 +1,6 @@
+@baseUrl = https://localhost:7203
+@token = replace-with-a-valid-access-token
+
+### Get the signed-in BG employee's reporting team and assigned dealers
+GET {{baseUrl}}/api/BgEmployee/my-reporting-hierarchy
+Authorization: Bearer {{token}}

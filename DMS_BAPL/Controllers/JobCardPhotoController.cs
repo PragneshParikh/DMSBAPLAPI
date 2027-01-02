@@ -45,8 +45,8 @@ namespace DMS_BAPL_Api.Controllers
             var dealer = await cmd.ExecuteScalarAsync(ct) as string;
             if (dealer == null) return null;
             if (IsAdmin) return dealer;
-            var own = GetUserInfoFromToken.GetDealerCodeFromToken(HttpContext)?.Trim() ?? "";
-            return string.Equals(own, dealer.Trim(), StringComparison.OrdinalIgnoreCase) ? dealer : null;
+            var allowedDealerCodes = GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext);
+            return allowedDealerCodes.Contains(dealer.Trim(), StringComparer.OrdinalIgnoreCase) ? dealer : null;
         }
 
         private async Task<IActionResult> Run(Func<CancellationToken, Task<IActionResult>> action, string what, CancellationToken ct)

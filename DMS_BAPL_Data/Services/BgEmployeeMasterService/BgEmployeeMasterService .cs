@@ -14,6 +14,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
@@ -583,21 +584,13 @@ namespace DMS_BAPL_Data.Services.BgEmployeeMasterService
         public Task<IEnumerable<AssignedDealerInfo>> GetAssignedDealerCodes(int excludeEmployeeId)
             => _repo.GetAssignedDealerCodes(excludeEmployeeId);
 
-        public async Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView()
-        {
-            var employees = await _repo.GetEmployeeListView();
-            foreach (var employee in employees)
-            {
-                var acting = await _repo.GetActingManager(employee.Id);
-                if (acting is null)
-                    continue;
-                employee.ActingManagerEmployeeId = acting.DelegateEmployeeId;
-                employee.ActingManagerName = acting.DelegateName;
-                employee.ActingManagerEffectiveFrom = acting.EffectiveFrom;
-                employee.ActingManagerEffectiveUntil = acting.EffectiveUntil;
-            }
-            return employees;
-        }
+        public Task<IEnumerable<BgEmployeeListItemViewModel>> GetEmployeeListView()
+            => _repo.GetEmployeeListView();
+
+        public Task<IReadOnlyList<BgEmployeeHierarchyEmployeeViewModel>?> GetReportingHierarchyForEmail(
+            string email,
+            CancellationToken cancellationToken)
+            => _repo.GetReportingHierarchyForEmail(email, cancellationToken);
 
         // =====================================================
         // EXCEL EXPORT

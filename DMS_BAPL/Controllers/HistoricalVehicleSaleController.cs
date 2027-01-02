@@ -499,6 +499,13 @@ namespace DMS_BAPL_Api.Controllers
             if (string.IsNullOrWhiteSpace(dealerCode) || string.IsNullOrWhiteSpace(invoiceNo))
                 return BadRequest(new { message = "DealerCode and InvoiceNo are required." });
 
+            if (User?.Identity?.IsAuthenticated != true)
+                return Unauthorized();
+            if (!GetUserInfoFromToken.GetUserGroup(HttpContext) &&
+                !GetUserInfoFromToken.GetAllowedDealerCodes(HttpContext)
+                    .Contains(dealerCode, StringComparer.OrdinalIgnoreCase))
+                return Forbid();
+
             try
             {
                 await using var con = NewConnection();

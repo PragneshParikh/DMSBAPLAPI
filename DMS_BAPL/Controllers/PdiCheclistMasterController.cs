@@ -13,9 +13,12 @@ namespace DMS_BAPL_Api.Controllers
         private readonly IPdiCheckListMaster _pdiCheckListMaster;
         private readonly ILogger<PdiCheclistMasterController> _logger;
 
-        public PdiCheclistMasterController(IPdiCheckListMaster pdiCheckListMaster)
+        public PdiCheclistMasterController(
+            IPdiCheckListMaster pdiCheckListMaster,
+            ILogger<PdiCheclistMasterController> logger)
         {
             _pdiCheckListMaster = pdiCheckListMaster;
+            _logger = logger;
         }
 
         [HttpPost("InsertPdiChecklistMaster")]
@@ -89,7 +92,9 @@ namespace DMS_BAPL_Api.Controllers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error occurred while fetching PDI checklist master list.");
-                return StatusCode(StatusCodes.Status500InternalServerError, "Internal server error");
+                return StatusCode(
+                    StatusCodes.Status500InternalServerError,
+                    new { message = "Unable to load the PDI checklist master list." });
             }
         }
 

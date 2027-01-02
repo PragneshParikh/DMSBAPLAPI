@@ -2,7 +2,9 @@
 using DMS_BAPL_Data.Services.RoleService;
 using DMS_BAPL_Utils.Helpers;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Mvc;
+using System.Threading;
 
 namespace DMS_BAPL_Api.Controllers
 {
@@ -12,17 +14,23 @@ namespace DMS_BAPL_Api.Controllers
     {
         private readonly IRoleService _roleService;
         private readonly ILogger<RoleController> _logger;
-        public RoleController(IRoleService roleService, ILogger<RoleController> logger)
+        private readonly IConfiguration _configuration;
+
+        public RoleController(
+            IRoleService roleService,
+            ILogger<RoleController> logger,
+            IConfiguration configuration)
         {
             _roleService = roleService;
             _logger = logger;
+            _configuration = configuration;
         }
 
         [HttpGet]
         [ProducesResponseType(typeof(IEnumerable<AspNetRole>), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<IEnumerable<AspNetRole>>> Get()
+        public async Task<ActionResult<IEnumerable<AspNetRole>>> Get(CancellationToken cancellationToken)
         {
             try
             {
@@ -30,7 +38,7 @@ namespace DMS_BAPL_Api.Controllers
                 if (string.IsNullOrEmpty(userId))
                     return Unauthorized("User not authorized");
 
-                var roles = await _roleService.GetRoles();
+                var roles = await _roleService.GetRoles(cancellationToken);
                 return Ok(roles);
             }
             catch (Exception ex)
@@ -38,6 +46,48 @@ namespace DMS_BAPL_Api.Controllers
                 _logger.LogError(ex, "Error occurred while fetching roles");
                 throw;
             }
+        }
+
+        [HttpGet("menu-rights-roles")]
+        [ProducesResponseType(typeof(IReadOnlyList<RoleMenuRightsOptionResponse>), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<ActionResult<IReadOnlyList<RoleMenuRightsOptionResponse>>> GetMenuRightsRoles(
+            CancellationToken cancellationToken)
+        {
+            var userId = GetUserInfoFromToken.GetUserIdFromToken(HttpContext);
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized("User not authorized");
+
+            var configuredNames = _configuration
+                .GetSection("RoleMenuRights:SelectableRoleNames")
+                .Get<string[]>();
+            if (configuredNames is not { Length: > 0 })
+            {
+                _logger.LogError("RoleMenuRights:SelectableRoleNames is missing or empty.");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Role Menu Rights roles are not configured." });
+            }
+
+            var selectableNames = configuredNames
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => name.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (selectableNames.Count == 0)
+            {
+                _logger.LogError("RoleMenuRights:SelectableRoleNames has no valid role names.");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { message = "Role Menu Rights roles are not configured." });
+            }
+
+            var roles = await _roleService.GetRoles(cancellationToken);
+            var result = roles
+                .Where(role => role.Name != null && selectableNames.Contains(role.Name))
+                .Select(role => new RoleMenuRightsOptionResponse(role.Id, role.Name!))
+                .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            return Ok(result);
         }
 
         [HttpPost("with-category")]

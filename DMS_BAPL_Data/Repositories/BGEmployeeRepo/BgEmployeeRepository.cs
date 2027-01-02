@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
@@ -453,6 +454,14 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                 var zoneNamesById = await _context.ZoneMasters.AsNoTracking()
                     .Where(zone => zone.IsActive && zone.Zone != null)
                     .ToDictionaryAsync(zone => zone.Id, zone => zone.Zone!.Trim());
+                var actingManagers = await _context.Database
+                    .SqlQuery<ActingManagerSqlDto>(
+                        $@"SELECT am.EmployeeId, am.DelegateEmployeeId,
+                                  (LTRIM(RTRIM(delegate.FirstName)) + N' ' + LTRIM(RTRIM(delegate.LastName))) AS DelegateName,
+                                  am.EffectiveFrom, am.EffectiveUntil
+                           FROM dbo.BgEmployeeActingManager am
+                           INNER JOIN dbo.BgEmployeeMaster delegate ON delegate.Id = am.DelegateEmployeeId")
+                    .ToDictionaryAsync(acting => acting.EmployeeId);
 
                 var employeeNameMap = employees
                     .ToDictionary(e => e.Id, e => $"{e.FirstName} {e.LastName}".Trim());
@@ -468,6 +477,7 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                     var dealerNames = dealerCodes
                         .Select(c => dealerMap.TryGetValue(c, out var name) ? name : c)
                         .Distinct();
+                    actingManagers.TryGetValue(e.Id, out var actingManager);
 
                     string? reportingToName = null;
                     if (!string.IsNullOrWhiteSpace(e.ReportingTo))
@@ -510,12 +520,165 @@ namespace DMS_BAPL_Data.Repositories.BgEmployeeMasterRepo
                         CreatedBy = e.CreatedBy,
                         IsActive = e.IsActive,
                         ProfileImage = e.ProfileImage,
+                        ActingManagerEmployeeId = actingManager?.DelegateEmployeeId,
+                        ActingManagerName = actingManager?.DelegateName?.Trim(),
+                        ActingManagerEffectiveFrom = actingManager?.EffectiveFrom,
+                        ActingManagerEffectiveUntil = actingManager?.EffectiveUntil,
                     };
                 });
 
                 return result;
             }
             catch { throw; }
+        }
+
+        async Task<IReadOnlyList<BgEmployeeHierarchyEmployeeViewModel>?> IBgEmployeeMasterRepo
+            .GetReportingHierarchyForEmail(string email, CancellationToken cancellationToken)
+        {
+            var normalizedEmail = email.Trim();
+            var employees = await _context.BgEmployeeMasters
+                .AsNoTracking()
+                .Where(employee => employee.IsActive)
+                .Select(employee => new
+                {
+                    employee.Id,
+                    employee.EmployeeCode,
+                    employee.TsmCode,
+                    employee.FirstName,
+                    employee.LastName,
+                    employee.EmailId,
+                    employee.ReportingTo,
+                    employee.DesignationId,
+                    employee.Department,
+                    employee.DealerCode
+                })
+                .ToListAsync(cancellationToken);
+
+            var currentEmployee = employees.FirstOrDefault(employee =>
+                string.Equals(employee.EmailId?.Trim(), normalizedEmail, StringComparison.OrdinalIgnoreCase));
+            if (currentEmployee is null)
+                return null;
+
+            var employeesById = employees.ToDictionary(employee => employee.Id);
+            var employeeIdByCode = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var employee in employees)
+            {
+                foreach (var code in new[] { employee.EmployeeCode, employee.TsmCode })
+                {
+                    if (!string.IsNullOrWhiteSpace(code))
+                        employeeIdByCode.TryAdd(code.Trim(), employee.Id);
+                }
+            }
+
+            var parentIdByEmployeeId = employees.ToDictionary(
+                employee => employee.Id,
+                employee =>
+                {
+                    var reportingTo = employee.ReportingTo?.Trim();
+                    if (string.IsNullOrEmpty(reportingTo))
+                        return (int?)null;
+                    if (int.TryParse(reportingTo, out var managerId) && employeesById.ContainsKey(managerId))
+                        return managerId;
+                    return employeeIdByCode.TryGetValue(reportingTo, out managerId) ? managerId : null;
+                });
+
+            var childrenByManagerId = parentIdByEmployeeId
+                .Where(item => item.Value.HasValue)
+                .GroupBy(item => item.Value!.Value)
+                .ToDictionary(group => group.Key, group => group.Select(item => item.Key).ToList());
+            var hierarchy = new List<(int EmployeeId, int Level)>();
+            var visited = new HashSet<int> { currentEmployee.Id };
+            var pending = new Queue<(int EmployeeId, int Level)>();
+            pending.Enqueue((currentEmployee.Id, 0));
+
+            while (pending.Count > 0)
+            {
+                var (employeeId, level) = pending.Dequeue();
+                hierarchy.Add((employeeId, level));
+
+                if (!childrenByManagerId.TryGetValue(employeeId, out var childIds))
+                    continue;
+
+                foreach (var childId in childIds)
+                {
+                    if (visited.Add(childId))
+                        pending.Enqueue((childId, level + 1));
+                }
+            }
+
+            var hierarchyEmployees = hierarchy.Select(item => employeesById[item.EmployeeId]).ToList();
+            var designationIds = hierarchyEmployees.Select(employee => employee.DesignationId).Distinct().ToList();
+            var departmentIds = hierarchyEmployees
+                .Where(employee => employee.Department.HasValue)
+                .Select(employee => employee.Department!.Value)
+                .Distinct()
+                .ToList();
+
+            var designationNames = designationIds.Count == 0
+                ? new Dictionary<int, string>()
+                : await _context.DesignationMasters.AsNoTracking()
+                    .Where(designation => designationIds.Contains(designation.DesignationId))
+                    .ToDictionaryAsync(
+                        designation => designation.DesignationId,
+                        designation => designation.DesignationName,
+                        cancellationToken);
+            var departmentNames = departmentIds.Count == 0
+                ? new Dictionary<int, string>()
+                : await _context.DepartmentMasters.AsNoTracking()
+                    .Where(department => departmentIds.Contains(department.DepartmentId))
+                    .ToDictionaryAsync(
+                        department => department.DepartmentId,
+                        department => department.DepartmentName,
+                        cancellationToken);
+
+            var dealerCodesByEmployeeId = hierarchyEmployees.ToDictionary(
+                employee => employee.Id,
+                employee => (employee.DealerCode ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList());
+            var dealerCodes = dealerCodesByEmployeeId.Values
+                .SelectMany(codes => codes)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var dealerNames = dealerCodes.Count == 0
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : (await _context.DealerMasters.AsNoTracking()
+                    .Where(dealer => dealer.Dealercode != null && dealerCodes.Contains(dealer.Dealercode))
+                    .Select(dealer => new { dealer.Dealercode, dealer.Compname })
+                    .ToListAsync(cancellationToken))
+                .Where(dealer => !string.IsNullOrWhiteSpace(dealer.Dealercode))
+                .GroupBy(dealer => dealer.Dealercode!.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.First().Compname ?? group.Key,
+                    StringComparer.OrdinalIgnoreCase);
+
+            return hierarchy.Select(item =>
+            {
+                var employee = employeesById[item.EmployeeId];
+                var dealers = dealerCodesByEmployeeId[employee.Id]
+                    .Select(code => new BgEmployeeHierarchyDealerViewModel(
+                        code,
+                        dealerNames.TryGetValue(code, out var dealerName) ? dealerName : code))
+                    .ToList();
+
+                return new BgEmployeeHierarchyEmployeeViewModel(
+                    employee.Id,
+                    employee.EmployeeCode ?? employee.TsmCode ?? employee.Id.ToString(),
+                    $"{employee.FirstName} {employee.LastName}".Trim(),
+                    designationNames.TryGetValue(employee.DesignationId, out var designationName)
+                        ? designationName
+                        : null,
+                    employee.Department.HasValue &&
+                    departmentNames.TryGetValue(employee.Department.Value, out var departmentName)
+                        ? departmentName
+                        : null,
+                    parentIdByEmployeeId[employee.Id],
+                    item.Level,
+                    employee.Id == currentEmployee.Id,
+                    dealers);
+            }).ToList();
         }
     }
 }

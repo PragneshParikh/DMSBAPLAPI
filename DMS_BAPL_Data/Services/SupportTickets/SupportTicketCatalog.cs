@@ -22,7 +22,7 @@ public static class SupportTicketCatalog
                 "TSM" => 1,
                 "RSM" => 2,
                 "ZSM" => 3,
-                "VP" or "VICEPRESIDENT" or "NATIONALHEAD" => 4,
+                "VP" or "VICEPRESIDENT" or "NATIONALHEAD" or "GM" or "GENERALMANAGER" => 4,
                 _ => -1
             },
             "SERVICES" => name switch
