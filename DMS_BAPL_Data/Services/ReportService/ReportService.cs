@@ -997,7 +997,8 @@ namespace DMS_BAPL_Data.Services.ReportService
                 Loc = r.LocCode.ToUpperInvariant()
             }))
             {
-                var finalQty = grp.Last().Qty;
+                //var finalQty = grp.Last().Qty;
+                var finalQty = grp.Sum(x => x.Qty);
                 var partCode = grp.First().PartCode;
                 var locCode = grp.First().LocCode;
                 int qtyInt = Convert.ToInt32(Math.Round(finalQty, MidpointRounding.AwayFromZero));
