@@ -1,4 +1,4 @@
-﻿using ClosedXML.Excel;
+using ClosedXML.Excel;
 using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Data.Repositories.ReportRepo;
@@ -1030,7 +1030,8 @@ namespace DMS_BAPL_Data.Services.ReportService
                 seq++;
                 var partCode = grp.First().PartCode;
                 var locCode = grp.First().LocCode;
-                var finalQty = grp.Last().Qty;
+                //var finalQty = grp.Last().Qty;
+                var finalQty = grp.Sum(x => x.Qty);
                 int qtyInt = Convert.ToInt32(Math.Round(finalQty, MidpointRounding.AwayFromZero));
 
                 var item = itemByCode[partCode];
