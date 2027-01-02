@@ -1,6 +1,7 @@
 ﻿using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.AspNetCore.Http;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -96,6 +97,7 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
         Task<List<WarrantyRegisterViewModel>> GetWarrantyRegisterReportForExportAsync(WarrantyRegisterFilterModel filter);
 
         Task<List<StockAdjustmentReportViewModel>>GetStockAdjustmentReportAsync(DateTime fromDate, DateTime toDate,string? dealerCode, string? locationCode, string? locationDealerCode);
+        // Task<object> ImportPartsStockDetailsExcelAsync(IFormFile file,string dealerCode, string? locationCode,string userId);
     }
 
 }

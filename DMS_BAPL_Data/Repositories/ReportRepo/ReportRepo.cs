@@ -2,13 +2,14 @@
 using DMS_BAPL_Data.CustomModel;
 using DMS_BAPL_Data.DBModels;
 using DMS_BAPL_Data.Repositories.PrefixRepo;
+using DMS_BAPL_Utils.Constants;
 using DMS_BAPL_Utils.ViewModels;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.EntityFrameworkCore;
-using System.Text.RegularExpressions;
-using System.Data;
-using DMS_BAPL_Utils.Constants;
 using Microsoft.Extensions.Logging;
+using System.Data;
+using System.Text.RegularExpressions;
 
 namespace DMS_BAPL_Data.Repositories.ReportRepo
 {
@@ -6054,5 +6055,124 @@ namespace DMS_BAPL_Data.Repositories.ReportRepo
             .OrderByDescending(x => x.AdjustmentDate)
             .ToListAsync();
         }
+
+
+        //public async Task<object> ImportPartsStockDetailsExcelAsync(
+        //IFormFile file,
+        //string dealerCode,
+        //string? locationCode,
+        //string userId)
+        //{
+        //    var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        //    if (ext != ".xlsx" && ext != ".xls")
+        //        throw new ArgumentException("Only .xlsx or .xls files are supported.");
+
+        //    // Expected Excel headers (row 1):
+        //    // Part Code | Location Code | Bal.Qty
+        //    var parsedRows = new List<(string PartCode, string LocCode, decimal Qty)>();
+
+        //    using var stream = new MemoryStream();
+        //    await file.CopyToAsync(stream);
+        //    stream.Position = 0;
+
+        //    using var workbook = new ClosedXML.Excel.XLWorkbook(stream);
+        //    var ws = workbook.Worksheets.First();
+        //    var lastRow = ws.LastRowUsed()?.RowNumber() ?? 1;
+
+        //    for (int row = 2; row <= lastRow; row++)
+        //    {
+        //        var partCode = ws.Cell(row, 1).GetString().Trim();
+        //        var rowLoc = ws.Cell(row, 2).GetString().Trim();
+        //        var effectiveLoc = !string.IsNullOrWhiteSpace(locationCode) ? locationCode : rowLoc;
+
+        //        if (string.IsNullOrWhiteSpace(partCode) || string.IsNullOrWhiteSpace(effectiveLoc))
+        //            continue;
+
+        //        if (!decimal.TryParse(ws.Cell(row, 3).GetString().Trim(), out var qty) || qty < 0)
+        //            throw new ArgumentException($"Invalid Bal.Qty at row {row} for Part Code '{partCode}'.");
+
+        //        parsedRows.Add((partCode, effectiveLoc, qty));
+        //    }
+
+        //    if (parsedRows.Count == 0)
+        //        throw new ArgumentException("No valid rows found in Excel.");
+
+        //    var partCodes = parsedRows.Select(r => r.PartCode).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        //    var validParts = await _context.ItemMasters
+        //        .AsNoTracking()
+        //        .Where(im => partCodes.Contains(im.Itemcode))
+        //        .Select(im => im.Itemcode)
+        //        .ToListAsync();
+        //    var validPartSet = validParts.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        //    var missingParts = partCodes.Where(p => !validPartSet.Contains(p)).ToList();
+        //    if (missingParts.Count > 0)
+        //        throw new ArgumentException($"Unknown Part Code(s): {string.Join(", ", missingParts.Take(10))}");
+
+        //    await using var tx = await _context.Database.BeginTransactionAsync();
+
+        //    int updated = 0;
+        //    int inserted = 0;
+
+        //    foreach (var grp in parsedRows.GroupBy(r => new { Part = r.PartCode.ToUpperInvariant(), Loc = r.LocCode.ToUpperInvariant() }))
+        //    {
+        //        var finalQty = grp.Last().Qty;
+        //        var partCode = grp.First().PartCode;
+        //        var locCode = grp.First().LocCode;
+
+        //        var existing = await _context.PartsInventories
+        //            .FirstOrDefaultAsync(pi =>
+        //                pi.VendorCode == dealerCode &&
+        //                pi.DealerLocation == locCode &&
+        //                pi.ItemCode == partCode &&
+        //                pi.FinalStockFlag == "Y");
+
+        //        int qtyInt = Convert.ToInt32(Math.Round(finalQty, MidpointRounding.AwayFromZero));
+
+        //        if (existing != null)
+        //        {
+        //            existing.BatchClosingQty = qtyInt;
+        //            existing.TransDate = DateOnly.FromDateTime(DateTime.Today);
+        //            existing.UpdatedBy = userId;
+        //            existing.UpdatedDate = DateTime.Now;
+        //            updated++;
+        //        }
+        //        else
+        //        {
+        //            _context.PartsInventories.Add(new PartsInventory
+        //            {
+        //                TransId = Guid.NewGuid().ToString(),
+        //                ItemCode = partCode,
+        //                VoucherNo = "IMP-" + DateTime.Now.ToString("yyyyMMddHHmmss"),
+        //                TransType = "TI",
+        //                Potype = "IMPORT",
+        //                BatchOpeningQty = 0,
+        //                BatchTransQty = qtyInt,
+        //                BatchClosingQty = qtyInt,
+        //                TransDate = DateOnly.FromDateTime(DateTime.Today),
+        //                DealerLocation = locCode,
+        //                VendorCode = dealerCode,
+        //                FinalStockFlag = "Y",
+        //                TotalRate = 0,
+        //                PurchaseRate = 0,
+        //                CreatedBy = userId,
+        //                CreatedDate = DateTime.Now
+        //            });
+        //            inserted++;
+        //        }
+        //    }
+
+        //    await _context.SaveChangesAsync();
+        //    await tx.CommitAsync();
+
+        //    return new
+        //    {
+        //        success = true,
+        //        importedCount = updated + inserted,
+        //        updatedCount = updated,
+        //        insertedCount = inserted,
+        //        message = $"Imported successfully ({updated} updated, {inserted} inserted)."
+        //    };
+        //}
     }
 }
