@@ -71,6 +71,9 @@ namespace DMS_BAPL_Data.Repositories.PrefixRepo
             return await _context.NumberSequences
                 .AsNoTracking()
                 .Where(x => x.DealerCode == dealerCode && x.SequenceName == moduleName)
+                // 02.01.2027 several rows per type (Job Card B2C / B2B, Sale Bill types): the one without a type, then type 1
+                .OrderBy(x => x.BillingType == null ? 0 : x.BillingType == 1 ? 1 : 2)
+                .ThenByDescending(x => x.IsActive)
                 .FirstOrDefaultAsync();
         }
 

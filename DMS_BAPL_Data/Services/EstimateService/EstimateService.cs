@@ -284,6 +284,12 @@ namespace DMS_BAPL_Data.Services.EstimateService
         public async Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults = 20)
             => await _repo.SearchLabourAsync(query, maxResults);
 
+        public Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName)
+            => _repo.SearchPartsAsync(query, maxResults, dealerCode, customerState, oemModelId, modelName);
+
+        public Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState, int? oemModelId, string? modelName)
+            => _repo.SearchLabourAsync(query, maxResults, dealerCode, customerState, oemModelId, modelName);
+
         public Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState)
             => _repo.SearchPartsAsync(query, maxResults, dealerCode, customerState);
 

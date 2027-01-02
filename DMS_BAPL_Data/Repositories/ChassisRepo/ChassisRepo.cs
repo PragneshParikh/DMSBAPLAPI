@@ -230,7 +230,17 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
             ).FirstOrDefaultAsync();
 
             //if (row == null) return null;
-            if (row == null) return await GetDmsSaleAsync(chassisNumber);
+            // 02.01.2027 each fallback on its own: an error in one (e.g. the DMS-sale table) must not hide the others
+            if (row == null)
+            {
+                object? found = null;
+                try { found = await GetDmsSaleAsync(chassisNumber); }
+                catch (Exception ex) { Console.WriteLine($"Global chassis - DMS sale lookup FAILED for {chassisNumber}: {ex.Message}"); }
+                if (found != null) return found;
+                try { found = await GetChassisOrHistoryAsync(chassisNumber); }
+                catch (Exception ex) { Console.WriteLine($"Global chassis - chassis master lookup FAILED for {chassisNumber}: {ex.Message}"); }
+                return found;
+            }
 
             // ---------- 2) OEM model id ----------
             int oemModelId = 0;
@@ -371,6 +381,108 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                 OemModelId = oemModelId
             };
         }
+        // ------------------------------------------------------------------------------------------------------------
+        // 02.01.2027 global search also finds a vehicle WITHOUT a sale bill / DMS sale: the chassis master (e.g. a
+        // company / institutional or B2B fleet vehicle) and the service history (dbo.ServicehistoryNewDMS: old DMS and
+        // JobCardScanner job cards). Before, such a chassis showed "No sale record found ... in any dealership".
+        // ------------------------------------------------------------------------------------------------------------
+        public sealed class GlobalSuggest
+        {
+            public string? ChassisNo { get; set; }
+            public string? RegNo { get; set; }
+            public string? CustomerName { get; set; }
+            public string? DealerCode { get; set; }
+            public DateTime? SaleDate { get; set; }
+            public string? ModelName { get; set; }
+        }
+
+        private sealed class GlobalShRow
+        {
+            public string? ChassisNo { get; set; }
+            public string? DealerCode { get; set; }
+            public string? RegNo { get; set; }
+            public string? Model { get; set; }
+            public string? PartyName { get; set; }
+            public string? MobileNumber { get; set; }
+            public string? BatterySerialNo1 { get; set; }
+            public DateTime? SaleDate { get; set; }
+            public decimal? Kms { get; set; }
+        }
+
+        private async Task<object?> GetChassisOrHistoryAsync(string chassisNumber)
+        {
+            var ch = chassisNumber.Trim();
+            var key = ch.Replace(" ", "").Replace("-", "").ToUpper();
+
+            var cd = await (from c in _context.ChassisDetails.AsNoTracking()
+                            where c.ChassisNo == ch || (c.RegNo != null && c.RegNo.Replace(" ", "").Replace("-", "") == key)
+                            join i in _context.ItemMasters.AsNoTracking() on c.ItemCode equals i.Itemcode into ii
+                            from i in ii.DefaultIfEmpty()
+                            join l in _context.LedgerMasters.AsNoTracking() on c.LedgerId equals (int?)l.Id into ll
+                            from l in ll.DefaultIfEmpty()
+                            select new
+                            {
+                                c.ChassisNo, c.DealerId, c.RegNo, c.SaleDate, c.LedgerId,
+                                ModelName = i != null ? i.Itemname : c.ItemName,
+                                OemModelName = i != null ? i.Oemmodelname : null,
+                                CustomerName = l != null ? l.LedgerName : null,
+                                MobileNo = l != null ? l.MobileNumber : null,
+                                Address1 = l != null ? l.Address : null,
+                                Pin = l != null ? l.Pin : null
+                            }).FirstOrDefaultAsync();
+
+            GlobalShRow? sh = null;
+            try
+            {
+                var shKey = cd?.ChassisNo ?? ch;
+                sh = await _context.Database.SqlQuery<GlobalShRow>($@"
+                    SELECT TOP 1 UPPER(LTRIM(RTRIM(s.ChassisNo))) AS ChassisNo, s.DealerCode, s.RegNo, s.Model, s.PartyName,
+                           s.MobileNumber, s.BatterySerialNo1,
+                           TRY_CAST(s.SaleDate AS datetime2) AS SaleDate, TRY_CAST(s.KMS AS decimal(18,2)) AS Kms
+                    FROM dbo.ServicehistoryNewDMS s
+                    -- 02.01.2027 TRY_CAST: one bad KMS / date text used to make the whole lookup fail silently
+                    WHERE LTRIM(RTRIM(s.ChassisNo)) = {shKey} OR REPLACE(REPLACE(s.RegNo, ' ', ''), '-', '') = {key}
+                    ORDER BY s.JobDate DESC, s.Id DESC").FirstOrDefaultAsync();
+            }
+            catch (Exception ex) { Console.WriteLine($"Global chassis - service history FAILED for {ch}: {ex.Message}"); }
+
+            if (cd == null && sh == null) return null;
+
+            var chassisNo = cd?.ChassisNo ?? sh!.ChassisNo ?? ch;
+            var oemName = (cd?.OemModelName ?? "").Trim().ToLower();
+            var oemModelId = oemName == "" ? 0 : await _context.OemmodelMasters
+                .Where(o => o.ModelName.Trim().ToLower() == oemName).Select(o => o.Id).FirstOrDefaultAsync();
+            var comp = await _context.ChassisBatteryDetails.AsNoTracking().Where(x => x.ChassisNo == chassisNo)
+                .OrderByDescending(x => x.UpdatedDate ?? x.CreatedDate).FirstOrDefaultAsync();
+            var prevKms = await _context.JobCardHeaders.Where(j => j.Chassisno == chassisNo && j.IsDelete != true)
+                .OrderByDescending(j => j.CreatedDate).Select(j => j.Vehiclekms).FirstOrDefaultAsync();
+
+            return new
+            {
+                ChassisNo = chassisNo,
+                SaleDate = cd?.SaleDate ?? sh?.SaleDate,
+                DealerCode = cd?.DealerId ?? sh?.DealerCode,
+                CustomerLedgerId = cd?.LedgerId ?? 0,
+                CustomerName = cd?.CustomerName ?? sh?.PartyName,
+                MobileNo = cd?.MobileNo ?? sh?.MobileNumber,
+                Address1 = cd?.Address1,
+                Pin = cd?.Pin,
+                ModelName = cd?.ModelName ?? sh?.Model,
+                RegisterNo = !string.IsNullOrWhiteSpace(cd?.RegNo) ? cd!.RegNo : sh?.RegNo,
+                BatteryNumber = comp?.BatteryNo ?? sh?.BatterySerialNo1,
+                ChargerNumber = comp?.ChargerNo,
+                ControllerNo = comp?.ControllerNo,
+                ConverterNo = comp?.ConverterNo,
+                MotorNo = comp?.MotorNo,
+                BatteryMake = comp?.BatteryMake,
+                BatteryCapacity = comp?.BatteryCapacity,
+                BatteryChemestry = comp?.BatteryChemical,
+                OemModelId = oemModelId,
+                VehiclePrevKms = prevKms ?? (sh?.Kms != null ? (int?)Convert.ToInt32(sh.Kms) : null),
+                Source = cd != null ? "Chassis master" : "Service history"
+            };
+        }
+
         public async Task<object> SearchGlobalChassisListAsync(string term)
         {
             term = (term ?? "").Trim();
@@ -412,13 +524,49 @@ namespace DMS_BAPL_Data.Repositories.ChassisRepo
                 }
             ).Take(300).ToListAsync();
 
-            return rows
+            var list = rows
                 .GroupBy(x => x.ChassisNo)
                 .Select(g => g.OrderByDescending(x => x.BillId).First())
                 .OrderBy(x => x.ChassisNo)
                 .Take(20)
-                .Select(x => new { x.ChassisNo, x.RegNo, x.CustomerName, x.DealerCode, x.SaleDate, x.ModelName })
+                .Select(x => new GlobalSuggest { ChassisNo = x.ChassisNo, RegNo = x.RegNo, CustomerName = x.CustomerName,
+                                                  DealerCode = x.DealerCode, SaleDate = x.SaleDate, ModelName = x.ModelName })
                 .ToList();
+
+            // 02.01.2027 vehicles without a sale bill (chassis master / old DMS service history) in the suggestions too
+            if (list.Count < 20)
+            {
+                var have = list.Select(x => (x.ChassisNo ?? "").ToUpper()).ToHashSet();
+                try
+                {
+                    var cds = await _context.ChassisDetails.AsNoTracking()
+                        .Where(c => c.ChassisNo.Contains(term) || (c.RegNo != null && c.RegNo.Contains(term)))
+                        .OrderBy(c => c.ChassisNo).Take(20)
+                        .Select(c => new GlobalSuggest { ChassisNo = c.ChassisNo, RegNo = c.RegNo, DealerCode = c.DealerId,
+                                                          SaleDate = c.SaleDate, ModelName = c.ItemName })
+                        .ToListAsync();
+                    foreach (var c in cds) if (list.Count < 20 && have.Add((c.ChassisNo ?? "").ToUpper())) list.Add(c);
+                }
+                catch (Exception ex) { Console.WriteLine($"Global chassis list - chassis master skipped: {ex.Message}"); }
+                if (list.Count < 20)
+                {
+                    try
+                    {
+                        var like = "%" + term + "%";
+                        var shs = await _context.Database.SqlQuery<GlobalSuggest>($@"
+                            SELECT TOP 20 x.ChassisNo, x.RegNo, x.PartyName AS CustomerName, x.DealerCode, x.SaleDate, x.Model AS ModelName
+                            FROM (SELECT UPPER(LTRIM(RTRIM(s.ChassisNo))) AS ChassisNo, s.RegNo, s.PartyName, s.DealerCode,
+                                         TRY_CAST(s.SaleDate AS datetime2) AS SaleDate, s.Model,
+                                         ROW_NUMBER() OVER (PARTITION BY UPPER(LTRIM(RTRIM(s.ChassisNo))) ORDER BY s.JobDate DESC, s.Id DESC) rn
+                                  FROM dbo.ServicehistoryNewDMS s
+                                  WHERE s.ChassisNo LIKE {like} OR s.RegNo LIKE {like}) x
+                            WHERE x.rn = 1 ORDER BY x.ChassisNo").ToListAsync();
+                        foreach (var s in shs) if (list.Count < 20 && have.Add((s.ChassisNo ?? "").ToUpper())) list.Add(s);
+                    }
+                    catch (Exception ex) { Console.WriteLine($"Global chassis list - service history skipped: {ex.Message}"); }
+                }
+            }
+            return list;
         }
 
         public async Task<string> ImportChassisExcelAsync(IFormFile file)

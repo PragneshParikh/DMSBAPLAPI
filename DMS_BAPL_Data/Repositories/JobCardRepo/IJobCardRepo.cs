@@ -32,6 +32,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
         Task<List<ServiceHistoryViewModel>> GetServiceHistoryViewModellist(string chassisNo, int? jobCardId);
         Task<CIRJobcardViewModel?> GetCIRJobCardDetails(int id);
         Task<int> GetNextJobNumber(string dealerCode);
+        /// <summary>02.01.2027 next Job No. of the dealer for this Job Prefix (each prefix starts at 1)</summary>
+        Task<int> GetNextJobNumber(string dealerCode, string? jobPrefix);
         Task<List<MaterialedJobCardListVM>> GetMaterialedJobCardList(int? jobId, string? dealerCode);
         Task<bool> UpdateMaterialTransferStatus(int jobId, bool status);
         Task<InspectedChassisListVM> GetInspectedChassisListDropdown(string dealerCode);

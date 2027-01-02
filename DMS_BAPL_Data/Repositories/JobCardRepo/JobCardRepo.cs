@@ -213,11 +213,15 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 var knownJson = System.Text.Json.JsonSerializer.Serialize(known);
                 // 31.12.2026 speed: 2-3 characters match from the start ('p6%', index), 4+ anywhere; a Reg No of 2-3
                 // characters only when it starts with 2 letters (state code)
-                var any = t == null ? null : (t.Trim().Length < 4 ? t.Trim() + "%" : "%" + t.Trim() + "%");
+                var any = t == null ? null : (t.Trim().Length < 4 || _startsOnlySearch ? t.Trim() + "%" : "%" + t.Trim() + "%");
                 var like = byRegOnly ? null : any;   // chassis pattern (null = no chassis match)
-                var regRaw = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || regKey!.Length >= 4
-                             || (!byRegOnly && (regKey.Length < 2 || !System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[A-Za-z]{2}"))) ? null : regKey + "%";
-                var regNorm = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || regKey!.Length < 4 ? null : "%" + regKey + "%";
+                bool regLike = !string.IsNullOrWhiteSpace(regKey) && (byRegOnly || System.Text.RegularExpressions.Regex.IsMatch(regKey!, "^[A-Za-z]{2}"));
+                var regRaw = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || (regKey!.Length >= 4 && !_startsOnlySearch)
+                             || (!byRegOnly && (regKey.Length < 2 || !regLike)) ? null : regKey + "%";
+                // 02.01.2027 first pass (_startsOnlySearch): the normalised Reg No only from the start and only for
+                // reg-like text - "%p6ded%" on REPLACE(...) scanned the whole service history
+                var regNorm = byChassisOnly || string.IsNullOrWhiteSpace(regKey) || regKey!.Length < 4 ? null
+                             : _startsOnlySearch ? (regLike ? regKey + "%" : null) : "%" + regKey + "%";
                 var dlr = isSuperAdmin ? null : dealer;
 
                 // step 1: at most 60 matching chassis (typed text, this dealer) + the chassis already found;
@@ -245,7 +249,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     )
                     SELECT Id, DealerCode, JobNo, JobDate, CompName, Location, Model, RegNo, EngineNo, ChassisNo, Kms,
                            BatterySerialNo1, PartyName, MobileNumber, Supervisor, Technician, SaleDate, JobStatus
-                    FROM m WHERE rn = 1").ToListAsync();
+                    FROM m WHERE rn = 1
+                    OPTION (RECOMPILE)").ToListAsync();   // 02.01.2027 plan per dealer / pattern: seeks the dealer's rows
 
                 var hist = rows.Where(r => !string.IsNullOrWhiteSpace(r.ChassisNo))
                     .GroupBy(r => r.ChassisNo!).ToDictionary(g => g.Key, g => g.First());
@@ -643,7 +648,29 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         // Method: GetAllInspectedLotChassisAsync
         // Method: GetAllInspectedLotChassisAsync
+        // ------------------------------------------------------------------------------------------------------------
+        // 02.01.2027 speed: a chassis / Reg No is typed from its start, so the search first looks only at numbers
+        // STARTING with the text (answered from the indexes in a moment). Only when nothing starts with it does it
+        // search anywhere inside the numbers (slow, scans the tables) - "p6ded" took long because it always did.
+        // ------------------------------------------------------------------------------------------------------------
+        private bool _startsOnlySearch;
+
         public async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisAsync(string dealerCode, int jobTypeId,bool useServiceHistoryVehicle = false, string? term = null, string? locationCode = null, string? searchBy = null)
+        {
+            var t = string.IsNullOrWhiteSpace(term) ? null : term.Trim();
+            if (t == null || t.Length < 4)
+                return await GetAllInspectedLotChassisCoreAsync(dealerCode, jobTypeId, useServiceHistoryVehicle, term, locationCode, searchBy);
+            try
+            {
+                _startsOnlySearch = true;
+                var first = await GetAllInspectedLotChassisCoreAsync(dealerCode, jobTypeId, useServiceHistoryVehicle, term, locationCode, searchBy);
+                if (first.Count > 0) return first;
+            }
+            finally { _startsOnlySearch = false; }
+            return await GetAllInspectedLotChassisCoreAsync(dealerCode, jobTypeId, useServiceHistoryVehicle, term, locationCode, searchBy);
+        }
+
+        private async Task<List<LotInspectionChassisVM>> GetAllInspectedLotChassisCoreAsync(string dealerCode, int jobTypeId, bool useServiceHistoryVehicle, string? term, string? locationCode, string? searchBy)
         {
             try
             {
@@ -667,8 +694,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 var regKey = t == null ? null : t.Replace(" ", "").Replace("-", "");
                 // 31.12.2026 speed: a short text (2-3 characters) matches from the START only ("p6" -> 'p6%'), which SQL
                 // Server answers from the index; 4+ characters match anywhere. "%p6%" made it scan every table (1.7 min).
-                var chassisLike = t == null ? null : (t.Length < 4 ? t + "%" : "%" + t + "%");
-                bool startsOnly = t != null && t.Length < 4;
+                var chassisLike = t == null ? null : (t.Length < 4 || _startsOnlySearch ? t + "%" : "%" + t + "%");
+                bool startsOnly = t != null && (t.Length < 4 || _startsOnlySearch);
                 // 31.12.2026 Search Criteria on the job card: "chassis" = chassis numbers only, "reg" = Reg Nos only,
                 // empty = both (older callers). From 1 character.
                 var crit = (searchBy ?? "").Trim().ToLower();
@@ -678,7 +705,10 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // a Reg No starts with 2 letters (state code): "p6..." is a chassis, so no Reg No look-up for it
                 // (Search Criteria "Reg No.": always, from 1 character)
                 bool regPossible = regKey != null && !byChassisOnly
-                    && (byRegOnly || regKey.Length >= 4 || System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[A-Za-z]{2}"));
+                    && (byRegOnly || System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[A-Za-z]{2}")
+                        // 02.01.2027 second pass ("anywhere"): 4+ digits can be the END of a Reg No ("9545" finds
+                        // KA01AQ9545) - the first pass skipped them, so a Reg No was not found by its last digits
+                        || (!_startsOnlySearch && regKey.Length >= 4 && System.Text.RegularExpressions.Regex.IsMatch(regKey, "^[0-9]+$")));
                 var regChassis = new List<string>();
                 // 29.12.2026 from 2 characters ("RJ" lists vehicles registered in Rajasthan); up to 3 characters the Reg No must
                 // START with the text, from 4 it may contain it (reg nos starting with it are listed first)
@@ -686,7 +716,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 {
                     // plain queries per table (no projected / conditional expressions) so SQL Server always gets a simple
                     // LIKE 'TN%' (or '%TN05%' from 4 characters) on REPLACE(REPLACE(reg,' ',''),'-','')
-                    var starts = regKey.Length < 4;
+                    var starts = regKey.Length < 4 || _startsOnlySearch;
                     var found = new List<string>();
                     try
                     {
@@ -2161,9 +2191,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 // nothing else was ever created after it, numbering must
                 // restart at 1 — not silently jump to 2 just because a
                 // deleted row still counted toward the max.
-                int nextJobNo = (await _context.JobCardHeaders
-                    .Where(x => x.DealerCode == dealerCode && x.IsDelete != true)
-                    .MaxAsync(x => (int?)x.JobNo)) ?? 0;
+                // 02.01.2027 Job No. runs per dealer AND Job Prefix: a new dealer / a new prefix (e.g. the next financial
+                // year "JC/288/27-28/") starts at 1. The prefix is saved with the job card (Job Prefix + Job No.).
+                var jobPrefix = string.IsNullOrWhiteSpace(jobCardDetails.JobCardHeader.Jobprefix) ? null : jobCardDetails.JobCardHeader.Jobprefix.Trim();
+                jobCardDetails.JobCardHeader.Jobprefix = jobPrefix;
+                int nextJobNo = await NextJobNoAsync(dealerCode, jobPrefix) - 1;
                 nextJobNo += 1;
 
                 // Insert Header
@@ -2526,6 +2558,20 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
 
         //    return maxId + 1;
         //}
+
+        /// <summary>02.01.2027 next Job No. for the dealer + Job Prefix (no prefix: over all the dealer's job cards, as before)</summary>
+        private async Task<int> NextJobNoAsync(string dealerCode, string? jobPrefix)
+        {
+            var q = _context.JobCardHeaders.Where(x => x.DealerCode == dealerCode && x.IsDelete != true);
+            if (!string.IsNullOrWhiteSpace(jobPrefix))
+            {
+                var p = jobPrefix.Trim();
+                q = q.Where(x => x.Jobprefix != null && x.Jobprefix.Trim() == p);
+            }
+            return ((await q.MaxAsync(x => (int?)x.JobNo)) ?? 0) + 1;
+        }
+
+        public Task<int> GetNextJobNumber(string dealerCode, string? jobPrefix) => NextJobNoAsync(dealerCode, jobPrefix);
 
         public async Task<int> GetNextJobNumber(string dealerCode)
         {
@@ -3639,10 +3685,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 .Select(c => c.ModelName)
                 .FirstOrDefaultAsync();
 
-            var oemModel = ((await _context.ItemMasters
-                .Where(i => i.Itemname == jobModelName)
-                .Select(i => i.Oemmodelname)
-                .FirstOrDefaultAsync()) ?? "").Trim();
+            // 02.01.2027 labour of the vehicle's model (see ModelMatch); all linked labour (PL and WL) - the Repair Bill
+            // takes WL for a U/W part and PL for a Paid / FOC part
+            var jobChassis = await _context.JobCardHeaders.Where(h => h.Id == jobId).Select(h => h.Chassisno).FirstOrDefaultAsync();
+            var fitsModel = DMS_BAPL_Data.Helpers.ModelMatch.Filter(
+                await DMS_BAPL_Data.Helpers.ModelMatch.VehicleNamesAsync(_context, jobModelName, jobChassis));
 
             var partCodes = data.Select(d => d.PartCode).Distinct().ToList();
 
@@ -3652,21 +3699,11 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             //              && (pl.CityTier == cityTier || pl.CityTier == 0))
             //    .ToListAsync();
 
-                        var labourRows = await _context.PartWiseLabourMasters
-                .Where(pl => partCodes.Contains(pl.PartCode)
-                          && pl.IsActive == true
-                          && pl.LabourCode.StartsWith("WL")
-                          && (pl.CityTier == cityTier || pl.CityTier == 0))
-                .ToListAsync();
-
-            if (!string.IsNullOrWhiteSpace(oemModel))
-            {
-                labourRows = labourRows.Where(x =>
-                        string.IsNullOrWhiteSpace(x.ModelName) ||
-                        oemModel.Contains(x.ModelName.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                        x.ModelName.Trim().Contains(oemModel, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-            }
+            var labourRows = DMS_BAPL_Data.Helpers.ModelMatch.PickPartLabour(
+                await _context.PartWiseLabourMasters
+                    .Where(pl => partCodes.Contains(pl.PartCode) && pl.IsActive != false)
+                    .ToListAsync(),
+                fitsModel, cityTier, dealerCode);
 
             foreach (var item in data)
             {
@@ -5469,27 +5506,17 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 .Where(c => c.JobCardHeaderId == jobId)
                 .Select(c => c.ModelName)
                 .FirstOrDefaultAsync();
+            var jobChassis = await _context.JobCardHeaders.Where(h => h.Id == jobId).Select(h => h.Chassisno).FirstOrDefaultAsync();
 
-            var oemModel = ((await _context.ItemMasters
-                .Where(i => i.Itemname == itemName)
-                .Select(i => i.Oemmodelname)
-                .FirstOrDefaultAsync()) ?? "").Trim();
-
-            
-            var rows = await _context.PartWiseLabourMasters
-                .Where(pl => pl.PartCode == partCode
-                          && pl.IsActive == true
-                          && (pl.CityTier == cityTier || pl.CityTier == 0))
-                .ToListAsync();
-
-            if (!string.IsNullOrWhiteSpace(oemModel))
-            {
-                rows = rows.Where(x =>
-                        string.IsNullOrWhiteSpace(x.ModelName) ||
-                        oemModel.Contains(x.ModelName.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                        x.ModelName.Trim().Contains(oemModel, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-            }
+            // 02.01.2027 labour of the vehicle's model (the job card model "OOWAH SM CLOUD WHITE (..)" never matched the
+            // Item Master name, so every model came) and the city tier; a customer without a city tier got NO labour
+            var fitsModel = DMS_BAPL_Data.Helpers.ModelMatch.Filter(
+                await DMS_BAPL_Data.Helpers.ModelMatch.VehicleNamesAsync(_context, itemName, jobChassis));
+            var rows = DMS_BAPL_Data.Helpers.ModelMatch.PickPartLabour(
+                await _context.PartWiseLabourMasters
+                    .Where(pl => pl.PartCode == partCode && pl.IsActive != false)
+                    .ToListAsync(),
+                fitsModel, cityTier);
 
             return rows.Select(pl => new LabourCodeDetails
             {

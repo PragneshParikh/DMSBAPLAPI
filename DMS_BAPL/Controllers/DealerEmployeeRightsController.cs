@@ -100,29 +100,44 @@ namespace DMS_BAPL_Api.Controllers
             var ceiling = await _resolver.DealerCeilingAsync(emp.DealerCode, ct);
             var mine = await RowsAsync(employeeId, ct);
             var menus = await _db.MenuMasters.AsNoTracking().ToListAsync(ct);
-            var pages = menus.Where(m => m.ParentMenuId != null && !string.IsNullOrWhiteSpace(m.PathName) && ceiling.GetValueOrDefault(m.Id) > 0).ToList();
-            var groups = pages.GroupBy(p => p.ParentMenuId!.Value)
-                .Select(g =>
+            // 02.01.2027 one group per top-level menu (Master / Process / ...) like /role-menu-rights: each page followed by its
+            // own sub-pages (parentSubMenuId). A folder without a path in between shows as a name prefix ("B2B Job Card › Add").
+            var pageIds = menus.Where(m => m.ParentMenuId != null && m.IsActive && !string.IsNullOrWhiteSpace(m.PathName)
+                                           && ceiling.GetValueOrDefault(m.Id) > 0).Select(m => m.Id).ToHashSet();
+            var kids = menus.Where(m => m.ParentMenuId != null && m.IsActive).ToLookup(m => m.ParentMenuId!.Value);
+            var groups = menus.Where(m => m.ParentMenuId == null && m.IsActive)
+                .OrderBy(r => r.SerialNo).ThenBy(r => r.MenuName)
+                .Select(root =>
                 {
-                    var parent = menus.FirstOrDefault(m => m.Id == g.Key);
-                    var top = parent?.ParentMenuId != null ? menus.FirstOrDefault(m => m.Id == parent.ParentMenuId) : parent;
-                    return new
+                    var list = new List<object>();
+                    var seen = new HashSet<int>();
+                    void Walk(int parentId, int? parentPage, string prefix, int depth)
                     {
-                        menuId = top?.Id ?? g.Key,
-                        menuName = parent?.ParentMenuId != null ? $"{top?.MenuName} › {parent?.MenuName}" : parent?.MenuName ?? "Other",
-                        serialNo = top?.SerialNo ?? 0,
-                        subMenus = g.OrderBy(p => p.SerialNo).Select(p => new
+                        if (depth > 8) return;
+                        foreach (var p in kids[parentId].OrderBy(k => k.SerialNo).ThenBy(k => k.MenuName))
                         {
-                            subMenuId = p.Id, menuName = p.MenuName, pathName = p.PathName, moduleName = p.ModuleName,
-                            allowed = ceiling[p.Id] & MenuPermission.Available(p.Id) | MenuPermission.View,
-                            permission = mine.GetValueOrDefault(p.Id) & ceiling[p.Id],
-                            extras = MenuActionCatalog.Pages.TryGetValue(p.Id, out var cp) && cp.Extras != null
-                                ? cp.Extras.Where(x => (ceiling[p.Id] & x.Bit) != 0).Select(x => new { bit = x.Bit, label = x.Label }).ToArray()
-                                : Array.Empty<object>()
-                        }).ToList()
-                    };
+                            if (!seen.Add(p.Id)) continue;
+                            if (pageIds.Contains(p.Id))
+                            {
+                                list.Add(new
+                                {
+                                    subMenuId = p.Id, menuName = prefix + p.MenuName, pathName = p.PathName, moduleName = p.ModuleName,
+                                    parentSubMenuId = parentPage,
+                                    allowed = ceiling[p.Id] & MenuPermission.Available(p.Id) | MenuPermission.View,
+                                    permission = mine.GetValueOrDefault(p.Id) & ceiling[p.Id],
+                                    extras = MenuActionCatalog.Pages.TryGetValue(p.Id, out var cp) && cp.Extras != null
+                                        ? cp.Extras.Where(x => (ceiling[p.Id] & x.Bit) != 0).Select(x => new { bit = x.Bit, label = x.Label }).ToArray()
+                                        : Array.Empty<object>()
+                                });
+                                Walk(p.Id, p.Id, "", depth + 1);
+                            }
+                            else Walk(p.Id, parentPage, prefix + p.MenuName + " › ", depth + 1);
+                        }
+                    }
+                    Walk(root.Id, null, "", 0);
+                    return new { menuId = root.Id, menuName = root.MenuName, subMenus = list };
                 })
-                .OrderBy(g => g.serialNo).ThenBy(g => g.menuName).ToList();
+                .Where(g => g.subMenus.Count > 0).ToList();
             return Ok(new { employeeId, dealerCode = emp.DealerCode, hasOwnRights = mine.Count > 0, groups });
         }
 

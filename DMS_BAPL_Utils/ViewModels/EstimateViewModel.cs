@@ -137,6 +137,19 @@ namespace DMS_BAPL_Utils.ViewModels
         public decimal? LinkedLabourCgstPercent { get; set; }
         public decimal? LinkedLabourSgstPercent { get; set; }
         public decimal? LinkedLabourIgstPercent { get; set; }
+        /// <summary>02.01.2027 every labour linked to this part in the Labour Rate Master (part-wise)</summary>
+        public List<LinkedLabourViewModel> LinkedLabours { get; set; } = new();
+    }
+
+    public class LinkedLabourViewModel
+    {
+        public string? LabourCode { get; set; }
+        public string? LabourDescription { get; set; }
+        public decimal Rate { get; set; }
+        public decimal CgstPercent { get; set; }
+        public decimal SgstPercent { get; set; }
+        public decimal IgstPercent { get; set; }
+        public string? HsnCode { get; set; }
     }
 
     public class LabourSearchResultViewModel
