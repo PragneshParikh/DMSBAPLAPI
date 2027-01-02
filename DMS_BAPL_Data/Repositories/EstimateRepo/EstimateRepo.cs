@@ -213,6 +213,11 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
             }
         }
 
+        public void RemoveDetails(IEnumerable<EstimateDetail> details)
+        {
+            _context.EstimateDetails.RemoveRange(details);
+        }
+
         public async Task UpdateAsync(EstimateHeader entity)
         {
             try
@@ -361,6 +366,126 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
             }
         }
 
+        // ------------------------------------------------------------------------------------------------------------
+        // 01.01.2027 Estimate parts / labour
+        //  - Parts = Spares Item Master (/workshop/item-master, group 1 "Spares"), active, common + this dealer's items;
+        //    rate = customer price (MRP). Before, parts came from the Part-wise Labour master, so the "part" rate was
+        //    the LABOUR rate. The part's linked labour (Part-wise Labour master) still comes along.
+        //  - Labour = Labour Rate Master: model-wise (LabourMaster) + part-wise (PartWiseLabourMaster), one row per code.
+        //  - GST: dealer state = customer state (or either unknown) -> CGST + SGST only; other state -> IGST only.
+        //    Before, CGST + SGST + IGST were all added (e.g. 9 + 9 + 18 = 36 %).
+        // ------------------------------------------------------------------------------------------------------------
+        private async Task<bool> IsInterStateAsync(string? dealerCode, string? customerState)
+        {
+            if (string.IsNullOrWhiteSpace(dealerCode) || string.IsNullOrWhiteSpace(customerState)) return false;
+            var dealerState = await _context.DealerMasters.AsNoTracking().Where(d => d.Dealercode == dealerCode)
+                .Select(d => d.State).FirstOrDefaultAsync();
+            static string S(string? v) => new string((v ?? "").Where(char.IsLetter).ToArray()).ToUpperInvariant();
+            return !string.IsNullOrWhiteSpace(dealerState) && S(dealerState) != S(customerState);
+        }
+
+        private static (decimal Cgst, decimal Sgst, decimal Igst) Gst(decimal? cgst, decimal? sgst, decimal? igst, bool inter)
+        {
+            decimal c = cgst ?? 0, s = sgst ?? 0, i = igst ?? 0;
+            if (inter) return (0, 0, i > 0 ? i : c + s);
+            if (c == 0 && s == 0 && i > 0) return (Math.Round(i / 2, 2), Math.Round(i / 2, 2), 0);
+            return (c, s, 0);
+        }
+
+        public async Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState)
+        {
+            var take = Math.Clamp(maxResults, 1, 200);
+            var q = (query ?? "").Trim();
+            var dc = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
+            var inter = await IsInterStateAsync(dc, customerState);
+
+            var items = _context.ItemMasters.AsNoTracking()
+                .Where(x => x.Grpidno == 1 && x.Status && (x.DealerCode == null || x.DealerCode == dc));
+            if (!string.IsNullOrWhiteSpace(q))
+                items = items.Where(x => x.Itemcode.Contains(q) || x.Itemname.Contains(q) || x.Itemdesc.Contains(q));
+
+            var rows = await items
+                .OrderBy(x => q != "" && x.Itemcode.StartsWith(q) ? 0 : 1).ThenBy(x => x.Itemcode)
+                .Select(x => new { x.Itemcode, x.Itemname, x.Itemdesc, x.Hsncode, x.Custprice, x.Cgst, x.Sgst, x.Igst, x.DealerCode })
+                .Take(take * 2)
+                .ToListAsync();
+            // one row per item code - the dealer's own item wins over the common one
+            var parts = rows.GroupBy(x => x.Itemcode.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.OrderByDescending(x => x.DealerCode != null).First())
+                .Take(take).ToList();
+
+            var codes = parts.Select(p => p.Itemcode.Trim()).ToList();
+            var links = await _context.PartWiseLabourMasters.AsNoTracking()
+                .Where(x => x.IsActive != false && x.PartCode != null && codes.Contains(x.PartCode) && (x.DealerCode == null || x.DealerCode == dc))
+                .Select(x => new { x.PartCode, x.LabourCode, x.LabourName, x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.DealerCode })
+                .ToListAsync();
+
+            return parts.Select(p =>
+            {
+                var g = Gst(p.Cgst, p.Sgst, p.Igst, inter);
+                var link = links.Where(l => string.Equals(l.PartCode?.Trim(), p.Itemcode.Trim(), StringComparison.OrdinalIgnoreCase))
+                                .OrderByDescending(l => l.DealerCode != null).FirstOrDefault();
+                var lg = link == null ? (0m, 0m, 0m) : Gst(link.Cgst, link.Sgst, link.Igst, inter);
+                return new PartSearchResultViewModel
+                {
+                    ItemCode = p.Itemcode.Trim(),
+                    ItemName = p.Itemname,
+                    // the Item Master description (Itemdesc); the name when it has none
+                    ItemDescription = string.IsNullOrWhiteSpace(p.Itemdesc) ? p.Itemname : p.Itemdesc,
+                    HsnCode = p.Hsncode,
+                    Rate = p.Custprice,
+                    CgstPercent = g.Cgst, SgstPercent = g.Sgst, IgstPercent = g.Igst,
+                    LinkedLabourCode = link?.LabourCode,
+                    LinkedLabourDescription = link?.LabourName,
+                    LinkedLabourRate = link?.LabourRate,
+                    LinkedLabourCgstPercent = link == null ? null : lg.Item1,
+                    LinkedLabourSgstPercent = link == null ? null : lg.Item2,
+                    LinkedLabourIgstPercent = link == null ? null : lg.Item3
+                };
+            }).ToList();
+        }
+
+        public async Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState)
+        {
+            var take = Math.Clamp(maxResults, 1, 200);
+            var q = (query ?? "").Trim();
+            var dc = string.IsNullOrWhiteSpace(dealerCode) ? null : dealerCode.Trim();
+            var inter = await IsInterStateAsync(dc, customerState);
+
+            var model = _context.LabourMasters.AsNoTracking().Where(x => x.IsLabourActive != false && x.LabourCode != null);
+            if (!string.IsNullOrWhiteSpace(q))
+                model = model.Where(x => x.LabourCode!.Contains(q) || (x.LabourDescription != null && x.LabourDescription.Contains(q)));
+            var modelRows = await model.OrderBy(x => x.LabourCode)
+                .Select(x => new { Code = x.LabourCode!, Name = x.LabourDescription, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode })
+                .Take(take).ToListAsync();
+
+            var part = _context.PartWiseLabourMasters.AsNoTracking()
+                .Where(x => x.IsActive != false && x.LabourCode != null && (x.DealerCode == null || x.DealerCode == dc));
+            if (!string.IsNullOrWhiteSpace(q))
+                part = part.Where(x => x.LabourCode!.Contains(q) || (x.LabourName != null && x.LabourName.Contains(q)));
+            var partRows = await part.OrderBy(x => x.LabourCode)
+                .Select(x => new { Code = x.LabourCode!, Name = x.LabourName, Rate = x.LabourRate, x.Cgst, x.Sgst, x.Igst, x.Hsncode })
+                .Take(take).ToListAsync();
+
+            var result = new List<LabourSearchResultViewModel>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Add(string code, string? name, decimal? rate, decimal? c, decimal? s, decimal? i, string? hsn, string source)
+            {
+                if (!seen.Add(code.Trim())) return;
+                var g = Gst(c, s, i, inter);
+                result.Add(new LabourSearchResultViewModel
+                {
+                    LabourCode = code.Trim(), LabourDescription = name, Rate = rate ?? 0, HsnCode = hsn, Source = source,
+                    CgstPercent = g.Cgst, SgstPercent = g.Sgst, IgstPercent = g.Igst
+                });
+            }
+            foreach (var r in modelRows) Add(r.Code, r.Name, r.Rate, r.Cgst, r.Sgst, r.Igst, r.Hsncode, "Model-wise");
+            foreach (var r in partRows) Add(r.Code, r.Name, r.Rate, r.Cgst, r.Sgst, r.Igst, r.Hsncode, "Part-wise");
+            return result
+                .OrderBy(x => q != "" && x.LabourCode!.StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(x => x.LabourCode).Take(take).ToList();
+        }
+
         public async Task<List<string>> GetEstimationNumbersAsync(string? dealerCode)
         {
             try
@@ -501,13 +626,37 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
                     SgstAmount = d.SgstAmount,
                     IgstPercent = d.IgstPercent,
                     IgstAmount = d.IgstAmount,
-                    Amount = d.Amount
+                    Amount = d.Amount,
+                    IssueType = string.IsNullOrWhiteSpace(d.IssueType) ? "Paid" : d.IssueType,
+                    // 02.01.2027 FOC = free of charge: taxable 0
+                    TaxableAmount = string.Equals(d.IssueType?.Trim(), "FOC", StringComparison.OrdinalIgnoreCase)
+                        ? 0 : Math.Round(d.Qty * d.Rate - d.DiscountAmount, 2)
                 }).ToList();
+
+                // 02.01.2027 FOC = free of charge: no GST / amount on the print (also for lines saved before this rule)
+                foreach (var l in lines.Where(x => string.Equals(x.IssueType?.Trim(), "FOC", StringComparison.OrdinalIgnoreCase)))
+                {
+                    l.CgstAmount = 0; l.SgstAmount = 0; l.IgstAmount = 0; l.TaxableAmount = 0; l.Amount = 0;
+                }
 
                 var parts = lines.Where(x => x.ItemType == "Part").ToList();
                 var labour = lines.Where(x => x.ItemType == "Labour").ToList();
                 var jobCardLookup = await GetJobCardNoLookupAsync(new List<int> { header.Id });
                 var jobCardNo = jobCardLookup.TryGetValue(header.Id, out var jobCard) ? jobCard.JobNo : null;
+
+                // 02.01.2027 no insurance on the estimate: print the vehicle's insurance (VDN form / Vehicle Info Update)
+                string? insNo = header.PolicyNo; DateTime? insTill = header.InsValidTill;
+                if (string.IsNullOrWhiteSpace(insuranceParty) && string.IsNullOrWhiteSpace(insNo) && insTill == null
+                    && !string.IsNullOrWhiteSpace(header.ChassisNo))
+                {
+                    var live = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetInsuranceAsync(_context, new[] { header.ChassisNo });
+                    if (live.TryGetValue(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Key(header.ChassisNo), out var li))
+                    {
+                        insuranceParty = li.InsuranceCompany;
+                        insNo = li.InsNo;
+                        insTill = li.InsExpDate;
+                    }
+                }
 
                 return new EstimatePrintViewModel
                 {
@@ -521,6 +670,7 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
                     DealerGstin = dealer?.CompgstinNo,
                     DealerPan = dealer?.Pan,
                     DealerTradeCertNo = dealer?.TradCert,
+                    DealerState = dealer?.State,
 
                     EstimationNo = header.EstimationNo,
                     JobCardNo = jobCardNo,
@@ -534,8 +684,8 @@ namespace DMS_BAPL_Data.Repositories.EstimateRepo
                     InsDescription = header.InsDescription,
                     SurveyorName = header.SurveyorName,
                     ContactNumber = header.ContactNumber,
-                    PolicyNo = header.PolicyNo,
-                    InsValidTill = header.InsValidTill,
+                    PolicyNo = insNo,
+                    InsValidTill = insTill,
                     ZeroDepo = header.ZeroDepo,
 
                     CustomerName = header.CustomerName,

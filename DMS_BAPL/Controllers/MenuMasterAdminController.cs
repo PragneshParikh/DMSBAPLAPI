@@ -68,6 +68,15 @@ namespace DMS_BAPL_Api.Controllers
         public Task<IActionResult> Delete(int id) =>
             Run(async () => { await _service.DeleteAsync(id); return Ok(new { success = true, message = "Menu deleted." }); }, "delete");
 
+        /// <summary>02.01.2027 PUT api/menu-master/{id}/active?isActive=false - hide / show the menu in the sidebar</summary>
+        [HttpPut("{id:int}/active")]
+        public Task<IActionResult> SetActive(int id, [FromQuery] bool isActive) =>
+            Run(async () =>
+            {
+                await _service.SetActiveAsync(id, isActive, UserId);
+                return Ok(new { success = true, message = isActive ? "Menu is active." : "Menu is inactive - hidden from the sidebar." });
+            }, "active");
+
         [HttpGet("{id:int}/roles")]
         public Task<IActionResult> GetRoles(int id) =>
             Run(async () => Ok(await _service.GetRolesAsync(id)), "roles");

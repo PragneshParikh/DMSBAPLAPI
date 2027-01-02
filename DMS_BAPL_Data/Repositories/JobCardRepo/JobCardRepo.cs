@@ -54,6 +54,145 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
             public string? JobStatus { get; set; }
         }
 
+        // ------------------------------------------------------------------------------------------------------------
+        // 31.12.2026 LIVE vehicle master for the job card: ChassisDetails (Reg No) and ChassisBatteryDetails (motor,
+        // battery, charger, controller, converter - edited in Vehicle Info Update). One chassis has several rows (one per
+        // slot "OrderNo" and per change); the job card shows slot 1 (lowest slot), its latest value (UpdatedDate/CreatedDate),
+        // exactly as /vehicle-info shows it. Before, the job card took the newest ROW, which is often a partial row
+        // (e.g. only battery 2) - motor / charger then came empty or stale.
+        // ------------------------------------------------------------------------------------------------------------
+        private static string? LatestSlot1(IEnumerable<ChassisBatteryDetail> rows, Func<ChassisBatteryDetail, string?> val, Func<ChassisBatteryDetail, int?> slot)
+        {
+            var withVal = rows.Where(r => !string.IsNullOrWhiteSpace(val(r))).ToList();
+            if (withVal.Count == 0) return null;
+            var first = withVal.Min(r => slot(r) ?? 1);
+            return withVal.Where(r => (slot(r) ?? 1) == first)
+                .OrderByDescending(r => r.UpdatedDate ?? r.CreatedDate).ThenByDescending(r => r.Id)
+                .Select(r => val(r)!.Trim()).First();
+        }
+
+        private async Task ApplyLiveVehicleMasterAsync(List<LotInspectionChassisVM> data)
+        {
+            // 01.01.2027 components = the slot changed LAST per type (Battery 1-4, Motor / Charger / Controller /
+            // Converter 1-2, see VehicleMasterHelper); insurance = VDN form / Vehicle Info Update (or ChassisInsurance)
+            try
+            {
+                var keys = data.Where(d => !string.IsNullOrWhiteSpace(d.ChassisNumber)).Select(d => d.ChassisNumber.Trim()).Distinct().ToList();
+                if (keys.Count == 0) return;
+                var comp = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetLiveComponentsAsync(_context, keys);
+                var ins = await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetInsuranceAsync(_context, keys);
+                var reg = (await _context.ChassisDetails.AsNoTracking().Where(x => keys.Contains(x.ChassisNo) && x.RegNo != null && x.RegNo != "")
+                        .Select(x => new { x.ChassisNo, x.RegNo }).ToListAsync())
+                    .GroupBy(x => x.ChassisNo.Trim().ToUpper()).ToDictionary(g => g.Key, g => g.First().RegNo!.Trim());
+
+                foreach (var d in data)
+                {
+                    var k = d.ChassisNumber.Trim().ToUpper();
+                    if (reg.TryGetValue(k, out var rn) && !string.IsNullOrWhiteSpace(rn)) d.RegisterNo = rn;
+                    if (ins.TryGetValue(k, out var i))
+                    {
+                        d.InsNo = i.InsNo;
+                        d.InsStartDate = i.InsStartDate;
+                        d.InsuranceLedgerId = i.InsuranceLedgerId;
+                        d.InsuranceCompany = i.InsuranceCompany;
+                        if (i.InsExpDate.HasValue) d.InsuranceExpDate = i.InsExpDate;
+                    }
+                    if (!comp.TryGetValue(k, out var c)) continue;
+                    d.MotorNo = c.MotorNo ?? d.MotorNo;
+                    d.BatteryNumber = c.BatteryNo ?? d.BatteryNumber;
+                    d.ChargerNumber = c.ChargerNo ?? d.ChargerNumber;
+                    d.ControllerNo = c.ControllerNo ?? d.ControllerNo;
+                    d.ConverterNo = c.ConverterNo ?? d.ConverterNo;
+                    if (c.BatteryNo != null)
+                    {
+                        d.BatteryMake = string.IsNullOrWhiteSpace(c.BatteryMake) ? d.BatteryMake : c.BatteryMake;
+                        d.BatteryCapacity = string.IsNullOrWhiteSpace(c.BatteryCapacity) ? d.BatteryCapacity : c.BatteryCapacity;
+                        d.BatteryChemestry = string.IsNullOrWhiteSpace(c.BatteryChemical) ? d.BatteryChemestry : c.BatteryChemical;
+                    }
+                }
+            }
+            catch (Exception ex) { Console.WriteLine($"Live vehicle master skipped: {ex.Message}"); }
+        }
+
+        /// <summary>
+        /// 31.12.2026 / 01.01.2027 a job card saved with a Reg No / motor / battery / charger / controller / converter
+        /// different from the vehicle master writes it back: ChassisDetails.RegNo + newest sale bill detail, and the
+        /// component into the slot the job card showed (the slot changed last, else slot 1), logged in
+        /// ChassisComponentLog. The next job card, estimate, Vehicle Info Update and Repo Billing then show the same.
+        /// Empty values never clear the master.
+        /// </summary>
+        private async Task SyncVehicleMasterFromJobCardAsync(string? chassisNo, JobCardCustomerVM? cust, JobCardBatteryVM? bat, string? userId)
+        {
+            if (string.IsNullOrWhiteSpace(chassisNo)) return;
+            var ch = chassisNo.Trim();
+            static string N(string? v) => DMS_BAPL_Data.Helpers.VehicleMasterHelper.Norm(v);
+            var who = string.IsNullOrWhiteSpace(userId) ? "JobCard" : userId;
+
+            var newReg = cust?.RegisterNo?.Trim();
+            if (!string.IsNullOrWhiteSpace(newReg))
+            {
+                var master = await _context.ChassisDetails.FirstOrDefaultAsync(x => x.ChassisNo == ch);
+                if (master != null && N(newReg) != N(master.RegNo))
+                {
+                    master.RegNo = newReg; master.UpdatedBy = who; master.UpdatedDate = DateTime.Now;
+                }
+                var sale = await (from d in _context.VehicleSaleBillDetails
+                                  join h in _context.VehicleSaleBillHeaders on d.VehicleSaleBillId equals h.Id
+                                  where d.ChassisNo == ch && !h.IsDeleted
+                                  orderby (d.UpdatedDate ?? d.CreatedDate) descending, d.Id descending
+                                  select d).FirstOrDefaultAsync();
+                if (sale != null && N(newReg) != N(sale.RegNo))
+                {
+                    sale.RegNo = newReg; sale.UpdatedBy = who; sale.UpdatedDate = DateTime.Now;
+                }
+            }
+
+            var live = (await DMS_BAPL_Data.Helpers.VehicleMasterHelper.GetLiveComponentsAsync(_context, new[] { ch }))
+                .GetValueOrDefault(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Key(ch)) ?? new DMS_BAPL_Data.Helpers.LiveComponents();
+            var rows = await _context.ChassisBatteryDetails.Where(x => x.ChassisNo == ch).ToListAsync();
+            var changes = new List<(string Type, int Slot, string? Old, string New)>();
+            void Put(string type, string? value, string? current, int? currentSlot, Func<ChassisBatteryDetail, string?> get,
+                     Action<ChassisBatteryDetail, string> set, Func<ChassisBatteryDetail, int?> slot, Action<ChassisBatteryDetail, int> markSlot)
+            {
+                if (string.IsNullOrWhiteSpace(value) || N(current) == N(value)) return;
+                var s = currentSlot ?? 1;
+                var row = rows.Where(r => (slot(r) ?? 0) == s && !string.IsNullOrWhiteSpace(get(r)))
+                              .OrderByDescending(r => r.UpdatedDate ?? r.CreatedDate).ThenByDescending(r => r.Id).FirstOrDefault()
+                          ?? rows.Where(r => (slot(r) ?? 0) == s).OrderByDescending(r => r.UpdatedDate ?? r.CreatedDate).FirstOrDefault();
+                if (row == null)
+                {
+                    row = new ChassisBatteryDetail { ChassisNo = ch, CreatedBy = who, CreatedDate = DateTime.Now };
+                    _context.ChassisBatteryDetails.Add(row);
+                    rows.Add(row);
+                }
+                else { row.UpdatedBy = who; row.UpdatedDate = DateTime.Now; }
+                markSlot(row, s);
+                set(row, value.Trim());
+                changes.Add((type, s, current, value.Trim()));
+            }
+            Put(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Motor, cust?.MotorNo, live.MotorNo, live.MotorSlot,
+                x => x.MotorNo, (x, v) => x.MotorNo = v, x => x.MotorOrderNo, (x, n) => x.MotorOrderNo = n);
+            Put(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Battery, bat?.BatterySerialNo ?? cust?.BatteryNo, live.BatteryNo, live.BatterySlot,
+                x => x.BatteryNo, (x, v) => x.BatteryNo = v, x => x.BatteryOrderNo, (x, n) => x.BatteryOrderNo = n);
+            Put(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Charger, bat?.ChargerNo, live.ChargerNo, live.ChargerSlot,
+                x => x.ChargerNo, (x, v) => x.ChargerNo = v, x => x.ChargerOrderNo, (x, n) => x.ChargerOrderNo = n);
+            Put(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Controller, bat?.ControllerNo, live.ControllerNo, live.ControllerSlot,
+                x => x.ControllerNo, (x, v) => x.ControllerNo = v, x => x.ControllerOrderNo, (x, n) => x.ControllerOrderNo = n);
+            Put(DMS_BAPL_Data.Helpers.VehicleMasterHelper.Converter, bat?.ConverterNo, live.ConverterNo, live.ConverterSlot,
+                x => x.ConverterNo, (x, v) => x.ConverterNo = v, x => x.ConverterOrderNo, (x, n) => x.ConverterOrderNo = n);
+            foreach (var c in changes)
+                await DMS_BAPL_Data.Helpers.VehicleMasterHelper.LogChangeAsync(_context, ch, c.Type, c.Slot, c.Old, c.New, who, "JobCard");
+        }
+
+        private sealed class OwnerRow
+        {
+            public string ChassisNo { get; set; } = "";
+            public DateTime? TransDate { get; set; }
+            public int? LedgerId { get; set; }
+            public string? LedgerName { get; set; }
+            public string? MobileNumber { get; set; }
+        }
+
         private sealed class OpenJobRow
         {
             public string ChassisNo { get; set; } = "";
@@ -156,6 +295,18 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                       AND NOT EXISTS (SELECT 1 FROM dbo.RepairBillHeader r WHERE r.JobId = j.Id AND ISNULL(r.IsDelete, 0) = 0 AND r.RepairbillStatus = 'Billed')").ToListAsync();
                 var openByChassis = open.GroupBy(o => o.ChassisNo).ToDictionary(g => g.Key, g => g.OrderByDescending(o => o.CreatedDate).First());
 
+                // 31.12.2026 owner change (Repo / D2D: ChassisDetailsD2DHistory) of the chassis - wins when it is newer
+                // than the last job (the vehicle now belongs to the new party)
+                var owners = await _context.Database.SqlQuery<OwnerRow>($@"
+                    SELECT c.ChassisNo, h.TransDate, c.LedgerId, l.LedgerName, l.MobileNumber
+                    FROM dbo.ChassisDetails c
+                    OUTER APPLY (SELECT TOP 1 CAST(x.TransDate AS datetime2) AS TransDate FROM dbo.ChassisDetailsD2DHistory x
+                                 WHERE x.ChassisNo = c.ChassisNo ORDER BY x.TransDate DESC) h
+                    LEFT JOIN dbo.LedgerMaster l ON l.Id = c.LedgerId
+                    WHERE c.ChassisNo IN (SELECT CAST(value AS varchar(50)) FROM OPENJSON({System.Text.Json.JsonSerializer.Serialize(allChassis)}))").ToListAsync();
+                var ownerByChassis = owners.Where(o => !string.IsNullOrWhiteSpace(o.ChassisNo))
+                    .GroupBy(o => o.ChassisNo.Trim().ToUpper()).ToDictionary(g => g.Key, g => g.First());
+
                 foreach (var d in data)
                 {
                     var key = d.ChassisNumber.Trim().ToUpper();
@@ -179,6 +330,12 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     {
                         d.LastJobPartyName = h.PartyName; d.LastJobMobile = h.MobileNumber;
                         d.LastJobLedgerId = null; d.LastJobDate = histDate; d.LastJobSource = "History";
+                    }
+                    if (ownerByChassis.TryGetValue(key, out var ow) && ow.LedgerId > 0 && ow.TransDate != null
+                        && !string.IsNullOrWhiteSpace(ow.LedgerName) && (d.LastJobDate == null || ow.TransDate > d.LastJobDate))
+                    {
+                        d.LastJobPartyName = ow.LedgerName; d.LastJobMobile = ow.MobileNumber;
+                        d.LastJobLedgerId = ow.LedgerId; d.LastJobDate = ow.TransDate; d.LastJobSource = "Owner change";
                     }
 
                     // open job card: DMS (blocks a new one) or a history job not closed (warning)
@@ -660,6 +817,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }
                     ).Distinct().ToListAsync();
 
+                    await ApplyLiveVehicleMasterAsync(data);   // 31.12.2026 Vehicle Info Update values
                     return data;
                 }
                 else
@@ -1323,6 +1481,7 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                         }
                     }
 
+                    await ApplyLiveVehicleMasterAsync(data);   // 31.12.2026 Vehicle Info Update values
                     return data;
                 }
             }
@@ -2144,6 +2303,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                 }
 
                 // Save all
+                // 31.12.2026 Reg No / components changed on the job card -> vehicle master (next job card, Vehicle Info)
+                await SyncVehicleMasterFromJobCardAsync(chassisNo, jobCardDetails.JobCardCustomer, jobCardDetails.JobCardBattery, userId);
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync(); // also releases the sp_getapplock
@@ -2747,6 +2908,8 @@ namespace DMS_BAPL_Data.Repositories.JobCardRepo
                     }
                 }
 
+                // 31.12.2026 Reg No / components changed on the job card -> vehicle master
+                await SyncVehicleMasterFromJobCardAsync(header.Chassisno, updateJobCardDetails.JobCardCustomer, updateJobCardDetails.JobCardBattery, updateJobCardDetails.JobCardHeader?.CreatedBy);
                 await _context.SaveChangesAsync();
 
                 await transaction.CommitAsync();

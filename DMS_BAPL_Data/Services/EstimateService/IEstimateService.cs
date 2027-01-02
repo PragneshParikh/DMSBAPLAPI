@@ -20,6 +20,8 @@ namespace DMS_BAPL_Data.Services.EstimateService
 
         Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults = 20);
         Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults = 20);
+        Task<List<PartSearchResultViewModel>> SearchPartsAsync(string query, int maxResults, string? dealerCode, string? customerState);
+        Task<List<LabourSearchResultViewModel>> SearchLabourAsync(string query, int maxResults, string? dealerCode, string? customerState);
 
         Task<byte[]?> DownloadEstimatePdfAsync(int id);
         Task<byte[]?> EmailEstimatePdfAsync(int id, string toEmail, CancellationToken cancellationToken);

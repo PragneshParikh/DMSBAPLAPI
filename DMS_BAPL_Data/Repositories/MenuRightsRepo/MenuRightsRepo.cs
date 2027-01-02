@@ -113,7 +113,8 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                     MenuId = parent.Id,
                     MenuName = parent.MenuName,
                     ModuleName = parent.ModuleName,
-                    SerialNo = parent.SerialNo
+                    SerialNo = parent.SerialNo,
+                    IsActive = parent.IsActive
                 };
 
                 if (children.Any())
@@ -129,7 +130,8 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                             PathName = child.PathName,
                             ModuleName = child.ModuleName,
                             SerialNo = child.SerialNo,
-                            Permission = permission
+                            Permission = permission,
+                            IsActive = child.IsActive
                         });
 
                         // 19.12.2026 pages under this page (3rd level), listed right after it
@@ -144,7 +146,8 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                                 ModuleName = grand.ModuleName ?? child.ModuleName,
                                 SerialNo = grand.SerialNo,
                                 Permission = grandPermission,
-                                ParentSubMenuId = child.Id
+                                ParentSubMenuId = child.Id,
+                                IsActive = grand.IsActive
                             });
                         }
                     }
@@ -160,7 +163,8 @@ namespace DMS_BAPL_Data.Repositories.MenuRightsRepo
                         PathName = parent.PathName,
                         ModuleName = parent.ModuleName,
                         SerialNo = parent.SerialNo,
-                        Permission = permission
+                        Permission = permission,
+                        IsActive = parent.IsActive
                     });
                 }
 
